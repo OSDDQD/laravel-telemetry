@@ -4,13 +4,11 @@ declare(strict_types=1);
 
 namespace Osddqd\LaravelTelemetry\Octane;
 
-use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
-use OpenTelemetry\SDK\Logs\LoggerProviderInterface;
 use OpenTelemetry\SDK\Sdk;
-use OpenTelemetry\SDK\Trace\TracerProviderInterface;
+use Osddqd\LaravelTelemetry\Support\Flusher;
 use Osddqd\LaravelTelemetry\Transport\FailFastTransport;
 use Throwable;
 
@@ -49,18 +47,7 @@ final class FlushTelemetry
             }
 
             self::closeOpenScopes();
-
-            $traces = Globals::tracerProvider();
-
-            if ($traces instanceof TracerProviderInterface) {
-                $traces->forceFlush();
-            }
-
-            $logs = Globals::loggerProvider();
-
-            if ($logs instanceof LoggerProviderInterface) {
-                $logs->forceFlush();
-            }
+            Flusher::flush();
         } catch (Throwable) {
             // Telemetry never fails a request, and a failure here would reach this listener again
             // through `WorkerErrorOccurred`.

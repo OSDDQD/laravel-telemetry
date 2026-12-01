@@ -7,7 +7,6 @@ use Illuminate\Http\Request;
 use Illuminate\Http\Response;
 use Laravel\Octane\Events\OperationReleased;
 use Laravel\Octane\Events\RequestTerminated;
-use OpenTelemetry\API\Common\Time\Clock;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Instrumentation\Configurator;
 use OpenTelemetry\API\Logs\LogRecord;
@@ -15,51 +14,14 @@ use OpenTelemetry\API\Trace\Span;
 use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextInterface;
-use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
-use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScopeFactory;
 use OpenTelemetry\SDK\Logs\Exporter\InMemoryExporter as InMemoryLogExporter;
-use OpenTelemetry\SDK\Logs\LoggerProvider;
-use OpenTelemetry\SDK\Logs\Processor\BatchLogRecordProcessor;
 use OpenTelemetry\SDK\Trace\ReadableSpanInterface;
 use OpenTelemetry\SDK\Trace\ReadWriteSpanInterface;
 use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter as InMemorySpanExporter;
-use OpenTelemetry\SDK\Trace\SpanProcessor\BatchSpanProcessor;
 use OpenTelemetry\SDK\Trace\SpanProcessorInterface;
 use OpenTelemetry\SDK\Trace\TracerProvider;
 use Osddqd\LaravelTelemetry\Octane\FlushTelemetry;
-
-/**
- * Runs the callback with the SDK switched on and the global providers replaced by batching ones that
- * go to memory (the batch processors the autoloader builds, with the delay it defaults to), and puts
- * everything back.
- *
- * @param  Closure(InMemorySpanExporter, InMemoryLogExporter): void  $test
- */
-function withBatchingSdk(Closure $test): void
-{
-    $spans = new InMemorySpanExporter;
-    $logs = new InMemoryLogExporter;
-    $tracerProvider = new TracerProvider(new BatchSpanProcessor($spans, Clock::getDefault()));
-    $loggerProvider = new LoggerProvider(
-        new BatchLogRecordProcessor($logs, Clock::getDefault()),
-        new InstrumentationScopeFactory(Attributes::factory()),
-    );
-
-    $before = getenv('OTEL_SDK_DISABLED');
-    putenv('OTEL_SDK_DISABLED=false');
-    Globals::reset();
-    Globals::registerInitializer(fn (Configurator $configurator): Configurator => $configurator
-        ->withTracerProvider($tracerProvider)
-        ->withLoggerProvider($loggerProvider));
-
-    try {
-        $test($spans, $logs);
-    } finally {
-        Globals::reset();
-        putenv($before === false ? 'OTEL_SDK_DISABLED' : "OTEL_SDK_DISABLED={$before}");
-    }
-}
 
 it('sends what a request recorded when the request ends, not when the next one does', function () {
     withBatchingSdk(function (InMemorySpanExporter $spans, InMemoryLogExporter $logs) {

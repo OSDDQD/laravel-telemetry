@@ -6,11 +6,14 @@ namespace Osddqd\LaravelTelemetry;
 
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Http\Client\Factory;
+use Illuminate\Queue\Events\Looping;
+use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Octane\Events\OperationReleased;
 use OpenTelemetry\SDK\Sdk;
 use Osddqd\LaravelTelemetry\Http\PropagateTraceContext;
 use Osddqd\LaravelTelemetry\Octane\FlushTelemetry;
+use Osddqd\LaravelTelemetry\Queue\FlushTelemetry as FlushQueueTelemetry;
 use Osddqd\LaravelTelemetry\Support\Env;
 
 /**
@@ -18,6 +21,7 @@ use Osddqd\LaravelTelemetry\Support\Env;
  *
  * - Octane's request cycle ({@see FlushTelemetry}). Without Octane installed it does nothing, and under
  *   classic FrankenPHP or PHP-FPM the event never fires.
+ * - A queue worker's loop ({@see FlushQueueTelemetry}): what a job recorded is sent before the next one.
  * - The trace context on `Http::` requests to the app's own services ({@see PropagateTraceContext}),
  *   when `TELEMETRY_PROPAGATE_HOSTS` lists them and the SDK is on.
  *
@@ -30,6 +34,10 @@ final class TelemetryServiceProvider extends ServiceProvider
     {
         if (class_exists(OperationReleased::class)) {
             $events->listen(OperationReleased::class, FlushTelemetry::class);
+        }
+
+        if (class_exists(Looping::class)) {
+            $events->listen([Looping::class, WorkerStopping::class], FlushQueueTelemetry::class);
         }
 
         $this->propagateTraceContext();
