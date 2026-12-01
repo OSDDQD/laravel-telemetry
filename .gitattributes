@@ -1,0 +1,10 @@
+# Not part of the package a consumer installs (composer's dist archive).
+/.claude export-ignore
+/.gitattributes export-ignore
+/.github export-ignore
+/.gitignore export-ignore
+/CLAUDE.md export-ignore
+/phpstan.neon* export-ignore
+/phpunit.xml export-ignore
+/pint.json export-ignore
+/tests export-ignore

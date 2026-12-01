@@ -58,9 +58,19 @@ The package reads its variables the way the SDK reads `OTEL_*`: the process envi
 | `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` | `30` | Seconds to drop exports after a failed one; `0` turns the breaker off. |
 | `TELEMETRY_LONG_RUNNING_COMMANDS` | empty | The app's own daemons, as comma-separated artisan names (`orders:daemon,feeds:*`). Their `Command …` spans aren't sent. `octane:*`, `horizon[:*]`, `queue:work`, `queue:listen` and `schedule:work` are always dropped. |
 
-Set `OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN=true`. Without it auto-laravel's log watcher sends a log's whole context as one nested `context` attribute. The scrubbing reaches nested values too, so it doesn't depend on the flag, but flat keys are easier to query. (0.1.0 dropped that nested attribute on export; from 0.1.1 it is sent, scrubbed, with the SDK's dropped-attribute counts intact.)
+## Recommended environment
 
-Keep `OTEL_EXPORTER_OTLP_TIMEOUT` short (for example `500`) when the collector is close. With the breaker, a dead collector then costs one wait per cooldown, not one per request.
+Settings of the SDK, auto-laravel and PHP that this package assumes but doesn't set. They go where the package's own variables go (see above).
+
+| Setting | Value | Why |
+|---|---|---|
+| `OTEL_EXPORTER_OTLP_TIMEOUT` | short, e.g. `500` when the collector is close | With the breaker, a dead collector then costs one wait per cooldown, not one per request. |
+| `OTEL_TRACES_SAMPLER` | `always_on` on public-facing services | The default `parentbased_always_on` obeys a client's `traceparent`: one sent with sampled=0 hides the request from traces and span metrics. Sample in the collector instead. |
+| `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` | `4096` | Caps the long values (an SQL text, a serialized payload) that the SDK otherwise sends whole. |
+| `OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | `60000`, `2048` in web containers | The batch processor exports inline, inside a request, when a batch fills up or a span ends past the delay. A web request is sent when it ends anyway (by `FlushTelemetry` under Octane, at shutdown under FPM). Keep the defaults for queue workers and the scheduler: 0.1 has no flush between jobs. |
+| `OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN` | `true` | Without it auto-laravel's log watcher sends a log's whole context as one nested `context` attribute. The scrubbing reaches nested values too, so it doesn't depend on the flag, but flat keys are easier to query. 0.1.0 dropped that nested attribute on export; from 0.1.1 it is sent, scrubbed, with the SDK's dropped-attribute counts intact. |
+| `OTEL_RESOURCE_ATTRIBUTES` | `service.version=<release id>` | When the deploy has a release id to pass: traces and errors then name the release. |
+| php.ini `zend.exception_ignore_args` | `On` | Keeps argument values (passwords, tokens, models) out of every exception's trace. Check the runtime value with `php -i`: images differ. |
 
 ## Development
 
