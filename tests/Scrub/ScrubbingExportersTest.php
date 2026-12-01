@@ -206,6 +206,17 @@ it('sends a log record without secrets in its body or its attributes', function 
         ->and($records[0]->getInstrumentationScope()->getName())->toBe('test');
 });
 
+it('scrubs a log body that is an array', function () {
+    $memory = new InMemoryLogExporter;
+    $logger = (new LoggerProvider(new SimpleLogRecordProcessor(new ScrubbingLogRecordExporter($memory)), new InstrumentationScopeFactory(Attributes::factory())))
+        ->getLogger('test');
+
+    $logger->emit(new LogRecord(['event' => 'login', 'password' => 'hunter2', 'urls' => ['https://c.example/w?token=x']]));
+
+    expect($memory->getStorage()->getArrayCopy()[0]->getBody())
+        ->toBe(['event' => 'login', 'password' => '<redacted>', 'urls' => ['https://c.example/w']]);
+});
+
 it('does not send the deprecation notices that the app keeps on the null channel', function () {
     $memory = new InMemoryLogExporter;
     $logger = (new LoggerProvider(new SimpleLogRecordProcessor(new ScrubbingLogRecordExporter($memory)), new InstrumentationScopeFactory(Attributes::factory())))

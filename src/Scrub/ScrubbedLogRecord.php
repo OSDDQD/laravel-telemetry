@@ -30,8 +30,7 @@ final class ScrubbedLogRecord extends ReadableLogRecord
 
     public function __construct(private readonly ReadableLogRecord $record)
     {
-        $body = $record->getBody();
-        $this->scrubbedBody = is_string($body) ? Scrub::text($body) : $body;
+        $this->scrubbedBody = Scrub::value($record->getBody());
         $this->scrubbedAttributes = ScrubbedAttributes::of($record->getAttributes());
     }
 

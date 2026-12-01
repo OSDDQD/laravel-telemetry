@@ -126,7 +126,8 @@ final class FailFastTransport implements TransportInterface
      * exclusive, non-blocking lock on the marker, and restarts the cooldown, so the callers that saw it
      * end at the same moment drop (they fail to take the lock, or find the marker fresh once they hold
      * it), and so does everyone else while the probe waits on the network. A marker that cannot be
-     * opened for the lock (its permissions changed under the process) gets the probe claimed without it.
+     * opened for the lock (its permissions changed under the process), or a filesystem that refuses the
+     * lock for another reason than a holder, gets the probe claimed without it.
      *
      * True when this call is the probe, false when another caller has it, null when the breaker closed
      * meanwhile (a probe that just succeeded removed the marker).
@@ -136,8 +137,15 @@ final class FailFastTransport implements TransportInterface
         $handle = @fopen($this->marker, 'r');
 
         try {
-            if ($handle !== false && ! flock($handle, LOCK_EX | LOCK_NB)) {
-                return false;
+            if ($handle !== false && ! flock($handle, LOCK_EX | LOCK_NB, $wouldBlock)) {
+                if ($wouldBlock === 1) {
+                    return false;
+                }
+
+                // The filesystem refuses the lock itself (an NFS temp directory wants a writable handle for an
+                // exclusive one): without a lock, as for a marker that cannot be opened.
+                fclose($handle);
+                $handle = false;
             }
 
             // Another caller may have claimed between this one's first look and its lock.

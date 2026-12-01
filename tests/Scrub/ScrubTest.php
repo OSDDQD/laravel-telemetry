@@ -67,6 +67,7 @@ it('hides a credential or a quoted value in free text', function (string $text, 
         'Key (period)=(<redacted>) conflicts with existing key (period)=(<redacted>).',
     ],
     'an upper-case scheme' => ['call to HTTPS://user:pw@C.EXAMPLE/w?token=x failed', 'call to HTTPS://C.EXAMPLE/w failed'],
+    'the query of a URL of another scheme' => ['connect to postgres://db:5432/app?password=s3cret failed', 'connect to postgres://db:5432/app failed'],
     'an upper-case bearer after a tab' => ["Authorization:\tBEARER abc", "Authorization:\tBEARER <redacted>"],
 ]);
 
@@ -216,6 +217,8 @@ it('masks the path segment of a secret-named route parameter, in url.path and in
     'part of a segment' => ['files/{id}/file-{signature}.zip', '/files/7/file-deadbeef.zip', '/files/7/<redacted>'],
     'a bound field' => ['wallets/{wallet}/keys/{privateKey:hash}', '/wallets/w1/keys/k9', '/wallets/w1/keys/<redacted>'],
     'a path without its leading slash' => ['reset/{token}', 'reset/abc123', 'reset/<redacted>'],
+    'a trailing slash the router ignores' => ['reset/{token}', '/reset/abc123/', '/reset/<redacted>/'],
+    'the base path of an app in a subdirectory' => ['reset/{token}', '/shop/reset/abc123', '/shop/reset/<redacted>'],
 ]);
 
 it('leaves the path alone when no parameter is a secret or the path does not line up with the route', function (string $route, string $path) {
@@ -226,6 +229,8 @@ it('leaves the path alone when no parameter is a secret or the path does not lin
     'no secret parameter' => ['orders/{order}', '/orders/42'],
     'an optional one left out' => ['invite/{token?}', '/invite'],
     'a parameter across segments' => ['docs/{token}', '/docs/a/b'],
+    'a parameter across segments, with no literal to line up' => ['{token}', '/a/b'],
+    'the root of an optional one' => ['{token?}', '/'],
 ]);
 
 it('keeps only the operation of a Redis script, whose arguments carry whole queue payloads', function (string $operation) {
@@ -239,6 +244,18 @@ it('keeps only the operation of a Redis script, whose arguments carry whole queu
         'db.query.text' => $operation,
     ]);
 })->with(['EVAL', 'EVALSHA', 'evalsha']);
+
+it('keeps only the operation and the key of a Redis command that removes a value', function () {
+    expect(Scrub::attributes([
+        'db.system.name' => 'redis',
+        'db.operation.name' => 'ZREM',
+        'db.query.text' => 'ZREM queues:default:reserved {"uuid":"1","data":{"command":"O:13:\"App\\\\Jobs\\\\Pay\":1:{s:4:\"card\";s:4:\"4111\";}"}}',
+    ]))->toBe([
+        'db.system.name' => 'redis',
+        'db.operation.name' => 'ZREM',
+        'db.query.text' => 'ZREM queues:default:reserved',
+    ]);
+});
 
 it('keeps the text of other Redis commands and of a script on another database', function (array $attributes) {
     expect(Scrub::attributes($attributes))->toBe($attributes);

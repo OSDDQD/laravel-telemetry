@@ -24,6 +24,9 @@ final class PropagateTraceContext
     private readonly string $hosts;
 
     /**
+     * Only a leading `*.` is a wildcard: a `*` anywhere else is literal, so `*` or `api.*` cannot let
+     * the trace context out to every host.
+     *
      * @param  non-empty-list<string>  $hosts
      */
     public function __construct(array $hosts)

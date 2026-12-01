@@ -87,6 +87,15 @@ it('sends the trace context to the hosts the app lists, and only to them', funct
     });
 });
 
+it('takes a `*` anywhere but a leading `*.` literally', function () {
+    withPropagation(['TELEMETRY_PROPAGATE_HOSTS' => '*, api.*, *games.example'], function () {
+        expect(sentTraceparents(['https://api.partner.example/v1/bet', 'https://evilgames.example/x']))->toBe([
+            'https://api.partner.example/v1/bet' => '',
+            'https://evilgames.example/x' => '',
+        ]);
+    });
+});
+
 it('sends no trace context without hosts, or with the SDK off', function (array $env) {
     withPropagation($env, function () {
         expect(sentTraceparents(['https://api.partner.example/v1/bet']))->toBe(['https://api.partner.example/v1/bet' => '']);

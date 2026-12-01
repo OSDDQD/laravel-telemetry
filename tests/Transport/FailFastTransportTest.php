@@ -204,7 +204,9 @@ it('keys the breaker by collector, so traces and logs open it together', functio
 });
 
 it('keeps a marker per user, so another user\'s marker in a shared temp directory cannot block it', function (): void {
-    expect(basename(FailFastTransportFactory::markerFor('http://collector:4318/v1/traces')))->toMatch('/^otel-export-down-\d+-/');
+    $user = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
+
+    expect(basename(FailFastTransportFactory::markerFor('http://collector:4318/v1/traces')))->toStartWith("otel-export-down-{$user}-");
 });
 
 it('replaces the OTLP http transport of the SDK', function (): void {

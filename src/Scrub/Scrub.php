@@ -59,6 +59,12 @@ final class Scrub
 
     private const array REDIS_SCRIPTS = ['EVAL', 'EVALSHA'];
 
+    /**
+     * Redis commands whose arguments after the key are stored values, which auto-laravel writes out in
+     * full: the queue deletes a finished job with `ZREM <queue>:reserved <the job's whole payload>`.
+     */
+    private const array REDIS_VALUE_COMMANDS = ['ZREM', 'SREM', 'LREM'];
+
     private const int SECRET_NAMES_REMEMBERED = 2048;
 
     /**
@@ -110,9 +116,10 @@ final class Scrub
                 $text = (string) preg_replace(self::USERINFO, '$1', $text);
             }
 
-            // The query of a URL inside a sentence, up to the next space or quote.
+            // The query of a URL of any scheme inside a sentence (`postgres://db/app?password=…`), up to
+            // the next space or quote.
             if ($query) {
-                $text = (string) preg_replace('~(\bhttps?://[^\s?#\'"`]+)[?#][^\s\'"`]*~i', '$1', $text);
+                $text = (string) preg_replace('~(\b[a-z][a-z0-9+.\-]*://[^\s?#\'"`]+)[?#][^\s\'"`]*~i', '$1', $text);
             }
         }
 
@@ -181,16 +188,29 @@ final class Scrub
             self::maskRouteParameters($clean);
         }
 
-        // auto-laravel writes every argument of a Redis command into the query text. A script's
-        // arguments are whatever it works on: the queue's scripts carry each job's whole payload.
-        if (isset($clean['db.query.text'], $clean['db.operation.name'])
-            && ($clean['db.system.name'] ?? null) === 'redis'
-            && is_string($clean['db.operation.name'])
-            && in_array(strtoupper($clean['db.operation.name']), self::REDIS_SCRIPTS, true)) {
-            $clean['db.query.text'] = $clean['db.operation.name'];
+        $operation = $clean['db.operation.name'] ?? null;
+
+        if (isset($clean['db.query.text']) && is_string($operation) && ($clean['db.system.name'] ?? null) === 'redis') {
+            self::trimRedisCommand($clean, $operation);
         }
 
         return $clean;
+    }
+
+    /**
+     * auto-laravel writes every argument of some Redis commands into the query text. A script's arguments
+     * are whatever it works on: the queue's scripts carry each job's whole payload, so only the operation
+     * stays. A command that removes a value keeps its operation and key.
+     *
+     * @param  array<string, mixed>  $clean
+     */
+    private static function trimRedisCommand(array &$clean, string $operation): void
+    {
+        if (in_array(strtoupper($operation), self::REDIS_SCRIPTS, true)) {
+            $clean['db.query.text'] = $operation;
+        } elseif (in_array(strtoupper($operation), self::REDIS_VALUE_COMMANDS, true) && is_string($clean['db.query.text'])) {
+            $clean['db.query.text'] = implode(' ', array_slice(explode(' ', $clean['db.query.text'], 3), 0, 2));
+        }
     }
 
     /**
@@ -228,32 +248,62 @@ final class Scrub
         }
 
         if (is_string($clean['url.path'])) {
-            $clean['url.path'] = self::maskSegments($clean['url.path'], $secret, count($segments));
+            $clean['url.path'] = self::maskSegments($clean['url.path'], $segments, $secret);
         }
 
         $full = $clean['url.full'] ?? null;
 
         if (is_string($full) && preg_match('~^([a-z][a-z0-9+.\-]*://[^/?#]*)(/[^?#]*)?(.*)$~is', $full, $parts) === 1) {
-            $clean['url.full'] = $parts[1].self::maskSegments($parts[2], $secret, count($segments)).$parts[3];
+            $clean['url.full'] = $parts[1].self::maskSegments($parts[2], $segments, $secret).$parts[3];
         }
     }
 
     /**
+     * The route lines up with the end of the path: the router ignores a trailing slash that the path
+     * keeps, and an app served from a subdirectory has its base path in front. A path longer than the
+     * route lines up only when the route's literal segments match the path's at that offset.
+     *
+     * @param  list<string>  $route  the route's segments
      * @param  list<int>  $indices
      */
-    private static function maskSegments(string $path, array $indices, int $count): string
+    private static function maskSegments(string $path, array $route, array $indices): string
     {
-        $segments = explode('/', ltrim($path, '/'));
+        $trimmed = rtrim($path, '/');
+        $segments = explode('/', ltrim($trimmed, '/'));
+        $offset = count($segments) - count($route);
 
-        if (count($segments) !== $count) {
+        if ($offset < 0) {
             return $path;
         }
 
-        foreach ($indices as $index) {
-            $segments[$index] = self::REDACTED;
+        if ($offset > 0) {
+            $literals = array_filter($route, static fn (string $segment): bool => ! str_contains($segment, '{'));
+
+            if ($literals === []) {
+                return $path;
+            }
+
+            foreach ($literals as $index => $literal) {
+                if (rawurldecode($segments[$offset + $index]) !== $literal) {
+                    return $path;
+                }
+            }
         }
 
-        return (str_starts_with($path, '/') ? '/' : '').implode('/', $segments);
+        $masked = false;
+
+        foreach ($indices as $index) {
+            if ($segments[$offset + $index] !== '') {
+                $segments[$offset + $index] = self::REDACTED;
+                $masked = true;
+            }
+        }
+
+        if (! $masked) {
+            return $path;
+        }
+
+        return (str_starts_with($path, '/') ? '/' : '').implode('/', $segments).substr($path, strlen($trimmed));
     }
 
     /**
@@ -292,9 +342,10 @@ final class Scrub
 
     /**
      * A value at any depth: a log context arrives as one nested array unless the log watcher flattens it,
-     * so a secret-named key or a URL can sit several levels down. Keys of a list are not names.
+     * and a log body can be an array too, so a secret-named key or a URL can sit several levels down.
+     * Keys of a list are not names.
      */
-    private static function value(mixed $value): mixed
+    public static function value(mixed $value): mixed
     {
         if (is_string($value)) {
             return self::text($value);

@@ -6,8 +6,8 @@ namespace Osddqd\LaravelTelemetry\Console;
 
 use Composer\InstalledVersions;
 use Illuminate\Console\Command;
+use OpenTelemetry\SDK\Common\Configuration\Configuration;
 use OpenTelemetry\SDK\Common\Configuration\Defaults;
-use OpenTelemetry\SDK\Common\Configuration\Resolver\CompositeResolver;
 use OpenTelemetry\SDK\Common\Configuration\Variables;
 use OpenTelemetry\SDK\Registry;
 use OpenTelemetry\SDK\Sdk;
@@ -112,8 +112,11 @@ final class DoctorCommand extends Command
      */
     private static function sdk(string $name): ?string
     {
-        $resolver = CompositeResolver::instance();
-        $value = $resolver->hasVariable($name) ? $resolver->resolve($name) : null;
+        try {
+            $value = Configuration::has($name) ? Configuration::getMixed($name) : null;
+        } catch (Throwable) {
+            return null;
+        }
 
         return is_scalar($value) ? (string) $value : null;
     }
@@ -142,9 +145,8 @@ final class DoctorCommand extends Command
         $host = $parts['host'] ?? '';
         $port = $parts['port'] ?? (($parts['scheme'] ?? 'http') === 'https' ? 443 : 80);
         $address = (str_contains($host, ':') && ! str_starts_with($host, '[') ? "[{$host}]" : $host).':'.$port;
-        $timeoutMs = (int) (self::sdk(Variables::OTEL_EXPORTER_OTLP_TRACES_TIMEOUT)
-            ?? self::sdk(Variables::OTEL_EXPORTER_OTLP_TIMEOUT)
-            ?? Defaults::OTEL_EXPORTER_OTLP_TIMEOUT);
+        $timeout = self::sdk(Variables::OTEL_EXPORTER_OTLP_TRACES_TIMEOUT) ?? self::sdk(Variables::OTEL_EXPORTER_OTLP_TIMEOUT);
+        $timeoutMs = $timeout !== null && preg_match('/^\d+$/', $timeout) === 1 ? (int) $timeout : Defaults::OTEL_EXPORTER_OTLP_TIMEOUT;
 
         if ($host === '') {
             return ['collector', self::FAIL, "no host in the endpoint {$endpoint}"];
@@ -176,7 +178,14 @@ final class DoctorCommand extends Command
 
         $cooldown = Env::int(FailFastTransportFactory::COOLDOWN_ENV, FailFastTransportFactory::COOLDOWN_SECONDS);
 
-        return ['breaker', self::WARN, sprintf('opened %d s ago after a failed export (cooldown %d s): %s', time() - $openedAt, $cooldown, $marker)];
+        if ($cooldown === 0) {
+            return ['breaker', self::OK, sprintf('off (%s=0), a marker is left from before: %s', FailFastTransportFactory::COOLDOWN_ENV, $marker)];
+        }
+
+        $age = time() - $openedAt;
+        $state = $age >= 0 && $age < $cooldown ? 'exports are dropped' : 'the cooldown is over, the next export probes the collector';
+
+        return ['breaker', self::WARN, sprintf('opened %d s ago after a failed export (cooldown %d s, %s): %s', $age, $cooldown, $state, $marker)];
     }
 
     /**
