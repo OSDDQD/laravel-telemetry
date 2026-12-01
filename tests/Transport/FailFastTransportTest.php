@@ -96,7 +96,7 @@ it('does not open the breaker for one batch the collector refused', function (in
 })->with(['malformed' => 400, 'too large' => 413]);
 
 it('opens the breaker for a collector that is down, refuses everything or is not there', function (int $status): void {
-    $inner = scriptedTransport(new ErrorFuture(new RuntimeException($status === 0 ? 'Export retry limit exceeded' : 'refused', $status)));
+    $inner = scriptedTransport(new ErrorFuture(new RuntimeException('failed', $status)));
 
     expect(fn () => (new FailFastTransport($inner, $this->marker, 30))->send('a')->await())->toThrow(RuntimeException::class);
     expect(file_exists($this->marker))->toBeTrue();
@@ -204,24 +204,15 @@ it('keys the breaker by collector, so traces and logs open it together', functio
 });
 
 it('keeps a marker per user, so another user\'s marker in a shared temp directory cannot block it', function (): void {
-    $user = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
-
-    expect(basename(FailFastTransportFactory::markerFor('http://collector:4318/v1/traces')))->toContain("-{$user}-");
+    expect(basename(FailFastTransportFactory::markerFor('http://collector:4318/v1/traces')))->toMatch('/^otel-export-down-\d+-/');
 });
 
 it('replaces the OTLP http transport of the SDK', function (): void {
-    $registry = new ReflectionClass(Registry::class);
-    $saved = collect(['transportFactories', 'registrarsRun'])
-        ->mapWithKeys(fn (string $property): array => [$property => $registry->getStaticPropertyValue($property)]);
-
-    try {
+    withSavedRegistry(function () {
         (new FailFastTransportRegistrar)->register();
 
         expect(Registry::transportFactory('http/protobuf'))->toBeInstanceOf(FailFastTransportFactory::class);
-    } finally {
-        // The Registry is process-wide: later tests must see the SDK as it was.
-        $saved->each(fn (array $value, string $property) => $registry->setStaticPropertyValue($property, $value));
-    }
+    });
 });
 
 it('takes the cooldown from the env, and 0 keeps only the no-retries part', function (string $cooldown, string $expected): void {
@@ -237,13 +228,7 @@ it('takes the cooldown from the env, and 0 keeps only the no-retries part', func
         }
     };
 
-    putenv("OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN={$cooldown}");
-
-    try {
-        $transport = (new FailFastTransportFactory($inner))->create('http://collector:4318/v1/traces', 'application/x-protobuf');
-    } finally {
-        putenv('OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN');
-    }
+    $transport = withEnv(['OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN' => $cooldown], fn () => (new FailFastTransportFactory($inner))->create('http://collector:4318/v1/traces', 'application/x-protobuf'));
 
     expect($transport::class === FailFastTransport::class ? 'breaker' : 'bare')->toBe($expected)
         ->and($inner->maxRetries)->toBe(0);

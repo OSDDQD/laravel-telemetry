@@ -117,7 +117,7 @@ it('does not send the span of a process that runs until a release', function (st
     $span($command)->startSpan()->end();
     $span('Command orders:reconcile')->startSpan()->end();
 
-    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['Command orders:reconcile']);
+    expect(spanNames($memory))->toBe(['Command orders:reconcile']);
 })->with([
     "the app's own daemon" => ['Command orders:daemon'],
     "the app's own daemons by prefix" => ['Command feeds:pull'],
@@ -134,7 +134,7 @@ it('sends a command that only shares a prefix with a long-running one', function
 
     $span($command)->startSpan()->end();
 
-    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe([$command]);
+    expect(spanNames($memory))->toBe([$command]);
 })->with([
     ['Command orders:daemon-status'],
     ['Command queue:work-report'],
@@ -143,19 +143,13 @@ it('sends a command that only shares a prefix with a long-running one', function
 ]);
 
 it('reads the app\'s long-running commands from the env', function () {
-    putenv('TELEMETRY_LONG_RUNNING_COMMANDS= orders:daemon , feeds:* ');
-
-    try {
-        [$span, $memory] = scrubbedTracer();
-    } finally {
-        putenv('TELEMETRY_LONG_RUNNING_COMMANDS');
-    }
+    [$span, $memory] = withEnv(['TELEMETRY_LONG_RUNNING_COMMANDS' => ' orders:daemon , feeds:* '], scrubbedTracer(...));
 
     $span('Command orders:daemon')->startSpan()->end();
     $span('Command feeds:pull')->startSpan()->end();
     $span('Command orders:reconcile')->startSpan()->end();
 
-    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['Command orders:reconcile']);
+    expect(spanNames($memory))->toBe(['Command orders:reconcile']);
 });
 
 it('does not send a worker poll of an empty queue, and sends the job', function () {
@@ -164,7 +158,7 @@ it('does not send a worker poll of an empty queue, and sends the job', function 
     $span('receive priority', SpanKind::KIND_CONSUMER)->startSpan()->end();
     $span('process priority', SpanKind::KIND_CONSUMER)->startSpan()->end();
 
-    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['process priority']);
+    expect(spanNames($memory))->toBe(['process priority']);
 });
 
 it('makes no export when nothing is left to send', function () {
@@ -244,14 +238,8 @@ it('passes on how many attributes the SDK dropped for its limits', function () {
 
 it('sends the nested context of a log record scrubbed, with the count the SDK dropped', function () {
     $memory = new InMemoryLogExporter;
-    putenv('OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT=2');
-
-    try {
-        $logger = (new LoggerProvider(new SimpleLogRecordProcessor(new ScrubbingLogRecordExporter($memory)), new InstrumentationScopeFactory(Attributes::factory())))
-            ->getLogger('test');
-    } finally {
-        putenv('OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT');
-    }
+    $logger = withEnv(['OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT' => '2'], fn () => (new LoggerProvider(new SimpleLogRecordProcessor(new ScrubbingLogRecordExporter($memory)), new InstrumentationScopeFactory(Attributes::factory())))
+        ->getLogger('test'));
 
     // auto-laravel's log watcher without OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN: the whole context in one attribute.
     $logger->emit((new LogRecord('login failed'))->setAttributes([
@@ -320,7 +308,7 @@ it('does not send the trace of a request to an ignored route, its children inclu
     serve($tracer, 'orders');
     $provider->forceFlush();
 
-    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['sql for orders', 'GET orders']);
+    expect(spanNames($memory))->toBe(['sql for orders', 'GET orders']);
 })->with(['up', '/up', 'health/db']);
 
 it('sends the trace of an ignored route that failed', function (int $status, bool $error) {
@@ -329,7 +317,7 @@ it('sends the trace of an ignored route that failed', function (int $status, boo
     serve($provider->getTracer('test'), 'up', $status, $error);
     $provider->forceFlush();
 
-    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['sql for up', 'GET up']);
+    expect(spanNames($memory))->toBe(['sql for up', 'GET up']);
 })->with([
     'a 5xx' => [503, false],
     'an error status' => [200, true],
@@ -344,23 +332,17 @@ it('sends a route that only shares a prefix with an ignored one, and other kinds
     $tracer->spanBuilder('GET up')->setSpanKind(SpanKind::KIND_CLIENT)->setAttribute('http.route', 'up')->startSpan()->end();
     $provider->forceFlush();
 
-    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))
+    expect(spanNames($memory))
         ->toBe(['sql for upload', 'GET upload', 'sql for health', 'GET health', 'GET up']);
 });
 
 it('reads the ignored routes from the env', function () {
-    putenv('TELEMETRY_IGNORED_ROUTES= /up , /ready ');
-
-    try {
-        [$provider, $memory] = batchingTracer(null);
-    } finally {
-        putenv('TELEMETRY_IGNORED_ROUTES');
-    }
+    [$provider, $memory] = withEnv(['TELEMETRY_IGNORED_ROUTES' => ' /up , /ready '], fn (): array => batchingTracer(null));
 
     $tracer = $provider->getTracer('test');
     serve($tracer, 'ready');
     serve($tracer, 'orders');
     $provider->forceFlush();
 
-    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['sql for orders', 'GET orders']);
+    expect(spanNames($memory))->toBe(['sql for orders', 'GET orders']);
 });

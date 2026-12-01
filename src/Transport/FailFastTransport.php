@@ -14,13 +14,8 @@ use Throwable;
 /**
  * Circuit breaker around an OTLP transport: after a failed export, every export
  * in the next `$cooldownSeconds` is dropped without touching the network. Once the
- * cooldown is over, one export probes the collector (half-open). It claims the probe
- * under an exclusive, non-blocking lock on the marker and restarts the cooldown
- * before it sends, so the callers that saw the cooldown end at the same moment drop
- * (they fail to take the lock, or find the marker fresh once they hold it), and so
- * does everyone else while the probe waits on the network. It removes the marker
- * when the collector answers. A marker that cannot be opened for the lock (its
- * permissions changed under the process) gets the probe claimed without it.
+ * cooldown is over, one export probes the collector (half-open, see {@see claimProbe()})
+ * and removes the marker when the collector answers.
  *
  * A failed export opens the breaker when the collector is down or refuses everything:
  * a network error or timeout, a 5xx, a 401, 403 or 404. A 400 or 413 is one malformed
@@ -127,51 +122,42 @@ final class FailFastTransport implements TransportInterface
     }
 
     /**
-     * Half-open: claims the probe before the network call, which may take the full timeout. True when
-     * this call is the probe, false when another caller has it, null when the breaker closed meanwhile
-     * (a probe that just succeeded removed the marker).
+     * Half-open: claims the probe before the network call, which may take the full timeout, under an
+     * exclusive, non-blocking lock on the marker, and restarts the cooldown, so the callers that saw it
+     * end at the same moment drop (they fail to take the lock, or find the marker fresh once they hold
+     * it), and so does everyone else while the probe waits on the network. A marker that cannot be
+     * opened for the lock (its permissions changed under the process) gets the probe claimed without it.
+     *
+     * True when this call is the probe, false when another caller has it, null when the breaker closed
+     * meanwhile (a probe that just succeeded removed the marker).
      */
     private function claimProbe(): ?bool
     {
         $handle = @fopen($this->marker, 'r');
 
-        if ($handle === false) {
-            clearstatcache(true, $this->marker);
+        try {
+            if ($handle !== false && ! flock($handle, LOCK_EX | LOCK_NB)) {
+                return false;
+            }
 
-            if (! file_exists($this->marker)) {
+            // Another caller may have claimed between this one's first look and its lock.
+            $openedAt = $this->openedAt();
+
+            if ($openedAt === null) {
                 return null;
+            }
+
+            if ($handle !== false && $this->isCooling($openedAt)) {
+                return false;
             }
 
             @touch($this->marker);
 
             return true;
-        }
-
-        try {
-            if (! flock($handle, LOCK_EX | LOCK_NB)) {
-                return false;
-            }
-
-            try {
-                // Another caller may have claimed between this one's first look and its lock.
-                $openedAt = $this->openedAt();
-
-                if ($openedAt === null) {
-                    return null;
-                }
-
-                if ($this->isCooling($openedAt)) {
-                    return false;
-                }
-
-                @touch($this->marker);
-
-                return true;
-            } finally {
-                flock($handle, LOCK_UN);
-            }
         } finally {
-            fclose($handle);
+            if ($handle !== false) {
+                fclose($handle); // releases the lock
+            }
         }
     }
 

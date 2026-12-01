@@ -34,7 +34,7 @@ it('sends what a request recorded when the request ends, not when the next one d
 
         (new FlushTelemetry)->handle(null);
 
-        expect(array_map(fn ($span) => $span->getName(), $spans->getSpans()))->toBe(['GET /up'])
+        expect(spanNames($spans))->toBe(['GET /up'])
             ->and($logs->getStorage())->toHaveCount(1);
     });
 });
@@ -85,16 +85,14 @@ it('ends the spans a crashed request left open, so its trace arrives whole', fun
 });
 
 it('does nothing while the SDK is off, which is how it ships', function () {
-    putenv('OTEL_SDK_DISABLED=true');
     $leaked = (new TracerProvider)->getTracer('test')->spanBuilder('GET /held')->startSpan();
     $scope = Context::storage()->attach($leaked->storeInContext(Context::getCurrent()));
 
     try {
-        (new FlushTelemetry)->handle(null);
+        withEnv(['OTEL_SDK_DISABLED' => 'true'], fn () => (new FlushTelemetry)->handle(null));
 
         expect(Context::storage()->scope())->not->toBeNull();
     } finally {
-        putenv('OTEL_SDK_DISABLED');
         $scope->detach();
     }
 });
@@ -139,6 +137,6 @@ it('runs when Octane has released a request, not while the client still waits', 
 
         app(Dispatcher::class)->dispatch(new OperationReleased(app()));
 
-        expect(array_map(fn ($span) => $span->getName(), $spans->getSpans()))->toBe(['POST /orders']);
+        expect(spanNames($spans))->toBe(['POST /orders']);
     });
 });

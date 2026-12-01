@@ -88,10 +88,11 @@ it('connects to the collector to see that it is there', function () {
 it('warns about the settings the package assumes, and is quiet once they are set', function () {
     $assumed = ['zend.exception_ignore_args', 'OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT', 'OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN', 'OTEL_TRACES_SAMPLER', 'OTEL_BSP_SCHEDULE_DELAY'];
     $ignoreArgs = ini_get('zend.exception_ignore_args');
+    $run = fn (): array => array_intersect_key(statuses(doctor()[1]), array_flip($assumed));
 
     try {
         ini_set('zend.exception_ignore_args', '0');
-        $unset = withEnv(array_fill_keys(array_slice($assumed, 1), null), fn (): array => array_intersect_key(statuses(doctor()[1]), array_flip($assumed)));
+        $unset = withEnv(array_fill_keys(array_slice($assumed, 1), null), $run);
 
         ini_set('zend.exception_ignore_args', '1');
         $set = withEnv([
@@ -99,7 +100,7 @@ it('warns about the settings the package assumes, and is quiet once they are set
             'OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN' => 'true',
             'OTEL_TRACES_SAMPLER' => 'always_on',
             'OTEL_BSP_SCHEDULE_DELAY' => '60000',
-        ], fn (): array => array_intersect_key(statuses(doctor()[1]), array_flip($assumed)));
+        ], $run);
     } finally {
         ini_set('zend.exception_ignore_args', (string) $ignoreArgs);
     }

@@ -23,20 +23,35 @@ final class AttachTraceId
     public static function handle(Event $event, ?EventHint $hint = null): Event
     {
         self::tagTrace($event);
-
-        $request = $event->getRequest();
-
-        if ($request !== []) {
-            unset($request['query_string']);
-
-            if (isset($request['url']) && is_string($request['url'])) {
-                $request['url'] = Scrub::url($request['url']);
-            }
-
-            $event->setRequest($request);
-        }
+        self::scrubRequest($event);
 
         return $event;
+    }
+
+    /**
+     * Drops the query string and these other fields of the event's request, and scrubs its URL.
+     *
+     * @internal
+     */
+    public static function scrubRequest(Event $event, string ...$drop): void
+    {
+        $request = $event->getRequest();
+
+        if ($request === []) {
+            return;
+        }
+
+        unset($request['query_string']);
+
+        foreach ($drop as $field) {
+            unset($request[$field]);
+        }
+
+        if (isset($request['url']) && is_string($request['url'])) {
+            $request['url'] = Scrub::url($request['url']);
+        }
+
+        $event->setRequest($request);
     }
 
     /**

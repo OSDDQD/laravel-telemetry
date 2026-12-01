@@ -25,7 +25,7 @@ it('sends what a job recorded when the worker loops, and leaves the worker\'s ow
             $answer = app(Dispatcher::class)->until(new Looping('redis', 'default'));
 
             expect($answer)->toBeNull()
-                ->and(array_map(fn ($span) => $span->getName(), $spans->getSpans()))->toBe(['process default'])
+                ->and(spanNames($spans))->toBe(['process default'])
                 ->and($logs->getStorage())->toHaveCount(1)
                 ->and(Span::getCurrent()->getContext()->getSpanId())->toBe($worker->getContext()->getSpanId());
         } finally {
@@ -40,6 +40,6 @@ it('sends what is left when the worker stops', function () {
 
         app(Dispatcher::class)->dispatch(new WorkerStopping(0));
 
-        expect(array_map(fn ($span) => $span->getName(), $spans->getSpans()))->toBe(['process default']);
+        expect(spanNames($spans))->toBe(['process default']);
     });
 });

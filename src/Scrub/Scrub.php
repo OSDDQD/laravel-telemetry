@@ -216,7 +216,7 @@ final class Scrub
             preg_match_all('/\{(\w+)(?::\w+)?\??\}/', $segment, $parameters);
 
             foreach ($parameters[1] as $parameter) {
-                if (self::$secretNames[$parameter] ?? self::rememberSecretName($parameter)) {
+                if (self::isSecretName($parameter)) {
                     $secret[] = $index;
                     break;
                 }
@@ -262,7 +262,7 @@ final class Scrub
      */
     private static function isSecret(string $name, mixed $value): bool
     {
-        return (self::$secretNames[$name] ?? self::rememberSecretName($name))
+        return self::isSecretName($name)
             && ! ((is_int($value) || is_float($value)) && str_ends_with(strtolower($name), 'tokens'));
     }
 
@@ -270,8 +270,12 @@ final class Scrub
      * The name half of the decision, once per name: a process sees the same few hundred attribute names
      * again and again. The memo is bounded for a worker that meets names without end (dynamic log keys).
      */
-    private static function rememberSecretName(string $name): bool
+    private static function isSecretName(string $name): bool
     {
+        if (isset(self::$secretNames[$name])) {
+            return self::$secretNames[$name];
+        }
+
         if (count(self::$secretNames) >= self::SECRET_NAMES_REMEMBERED) {
             self::$secretNames = [];
         }

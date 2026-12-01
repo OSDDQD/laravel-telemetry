@@ -173,22 +173,22 @@ it('cleans nested values: a secret-named key and text at any depth', function ()
 });
 
 it('masks the extra names the app lists in TELEMETRY_SECRET_NAMES, taken literally and in any case', function () {
-    putenv('TELEMETRY_SECRET_NAMES= x-partner-sig , Wallet.Seed ,a.b*c');
-    Scrub::reset();
-
-    try {
-        $clean = Scrub::attributes([
-            'http.request.header.x-partner-sig' => 'v',
-            'wallet.seed' => 'v',
-            'a.b*c.d' => 'v',
-            'abbc' => 'v',
-            'game' => 'crash',
-            'session_token' => 'v',
-        ]);
-    } finally {
-        putenv('TELEMETRY_SECRET_NAMES');
+    $clean = withEnv(['TELEMETRY_SECRET_NAMES' => ' x-partner-sig , Wallet.Seed ,a.b*c'], function (): array {
         Scrub::reset();
-    }
+
+        try {
+            return Scrub::attributes([
+                'http.request.header.x-partner-sig' => 'v',
+                'wallet.seed' => 'v',
+                'a.b*c.d' => 'v',
+                'abbc' => 'v',
+                'game' => 'crash',
+                'session_token' => 'v',
+            ]);
+        } finally {
+            Scrub::reset();
+        }
+    });
 
     expect($clean)->toBe([
         'http.request.header.x-partner-sig' => '<redacted>',

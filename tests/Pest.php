@@ -35,19 +35,28 @@ function withBatchingSdk(Closure $test): void
         new InstrumentationScopeFactory(Attributes::factory()),
     );
 
-    $before = getenv('OTEL_SDK_DISABLED');
-    putenv('OTEL_SDK_DISABLED=false');
-    Globals::reset();
-    Globals::registerInitializer(fn (Configurator $configurator): Configurator => $configurator
-        ->withTracerProvider($tracerProvider)
-        ->withLoggerProvider($loggerProvider));
-
-    try {
-        $test($spans, $logs);
-    } finally {
+    withEnv(['OTEL_SDK_DISABLED' => 'false'], function () use ($test, $spans, $logs, $tracerProvider, $loggerProvider): void {
         Globals::reset();
-        putenv($before === false ? 'OTEL_SDK_DISABLED' : "OTEL_SDK_DISABLED={$before}");
-    }
+        Globals::registerInitializer(fn (Configurator $configurator): Configurator => $configurator
+            ->withTracerProvider($tracerProvider)
+            ->withLoggerProvider($loggerProvider));
+
+        try {
+            $test($spans, $logs);
+        } finally {
+            Globals::reset();
+        }
+    });
+}
+
+/**
+ * The names of the spans an exporter got, in the order it got them.
+ *
+ * @return list<string>
+ */
+function spanNames(InMemorySpanExporter $exporter): array
+{
+    return array_map(fn ($span): string => $span->getName(), $exporter->getSpans());
 }
 
 /**

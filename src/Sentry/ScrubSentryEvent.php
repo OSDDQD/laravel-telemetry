@@ -28,18 +28,7 @@ final class ScrubSentryEvent
     public static function handle(Event $event, ?EventHint $hint = null): Event
     {
         AttachTraceId::tagTrace($event);
-
-        $request = $event->getRequest();
-
-        if ($request !== []) {
-            unset($request['query_string'], $request['headers'], $request['cookies'], $request['data']);
-
-            if (isset($request['url']) && is_string($request['url'])) {
-                $request['url'] = Scrub::url($request['url']);
-            }
-
-            $event->setRequest($request);
-        }
+        AttachTraceId::scrubRequest($event, 'headers', 'cookies', 'data');
 
         foreach ($event->getExceptions() as $exception) {
             $exception->setValue(Scrub::text($exception->getValue()));
@@ -72,8 +61,7 @@ final class ScrubSentryEvent
     private static function param(mixed $param): string
     {
         return match (true) {
-            is_string($param), $param instanceof Stringable => Scrub::text((string) $param),
-            is_scalar($param), $param === null => (string) $param,
+            is_scalar($param), $param === null, $param instanceof Stringable => Scrub::text((string) $param),
             default => get_debug_type($param),
         };
     }

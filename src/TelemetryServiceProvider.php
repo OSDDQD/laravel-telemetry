@@ -57,8 +57,10 @@ final class TelemetryServiceProvider extends ServiceProvider
             return;
         }
 
-        $this->callAfterResolving(Factory::class, static function (Factory $factory) use ($hosts): void {
-            $factory->globalRequestMiddleware(new PropagateTraceContext($hosts));
+        $propagate = new PropagateTraceContext($hosts);
+
+        $this->callAfterResolving(Factory::class, static function (Factory $factory) use ($propagate): void {
+            $factory->globalRequestMiddleware($propagate);
         });
     }
 }

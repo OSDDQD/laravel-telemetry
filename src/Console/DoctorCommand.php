@@ -6,6 +6,9 @@ namespace Osddqd\LaravelTelemetry\Console;
 
 use Composer\InstalledVersions;
 use Illuminate\Console\Command;
+use OpenTelemetry\SDK\Common\Configuration\Defaults;
+use OpenTelemetry\SDK\Common\Configuration\Resolver\CompositeResolver;
+use OpenTelemetry\SDK\Common\Configuration\Variables;
 use OpenTelemetry\SDK\Registry;
 use OpenTelemetry\SDK\Sdk;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingLogRecordExporterFactory;
@@ -21,7 +24,10 @@ use Throwable;
  * php.ini, and some artisan containers run with the SDK off.
  *
  * A failed check means nothing, or nothing scrubbed, reaches the collector, and the command exits 1.
- * A warning is a setting the package assumes (see the README's recommended environment).
+ * A warning is a setting the package assumes (see the README's recommended environment). The SDK's
+ * own variables are read through the SDK's resolver, with its defaults.
+ *
+ * @phpstan-type Row array{0: string, 1: string, 2: string}
  */
 final class DoctorCommand extends Command
 {
@@ -35,33 +41,32 @@ final class DoctorCommand extends Command
 
     private const string WARN = 'warn';
 
-    private const string DEFAULT_ENDPOINT = 'http://localhost:4318';
-
-    private const int DEFAULT_TIMEOUT_MS = 10000;
-
     public function handle(): int
     {
-        $endpoint = Env::string('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT') ?? Env::string('OTEL_EXPORTER_OTLP_ENDPOINT') ?? self::DEFAULT_ENDPOINT;
+        $endpoint = self::sdk(Variables::OTEL_EXPORTER_OTLP_TRACES_ENDPOINT)
+            ?? self::sdk(Variables::OTEL_EXPORTER_OTLP_ENDPOINT)
+            ?? Defaults::OTEL_EXPORTER_OTLP_ENDPOINT;
+        $lengthLimit = self::sdk(Variables::OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT);
 
         $rows = [
-            self::check('ext-opentelemetry', extension_loaded('opentelemetry'), 'loaded', 'not loaded: auto-laravel has no hooks'),
-            self::check('ext-protobuf', extension_loaded('protobuf'), 'loaded', 'not loaded: the exporters encode in plain PHP'),
-            self::check('OTEL_PHP_AUTOLOAD_ENABLED', self::isTrue('OTEL_PHP_AUTOLOAD_ENABLED'), 'true', 'not true: the SDK does not start'),
-            self::check('SDK enabled', ! Sdk::isDisabled(), 'OTEL_SDK_DISABLED is not true', 'OTEL_SDK_DISABLED=true'),
-            self::check(
+            self::row('ext-opentelemetry', extension_loaded('opentelemetry'), 'loaded', 'not loaded: auto-laravel has no hooks'),
+            self::row('ext-protobuf', extension_loaded('protobuf'), 'loaded', 'not loaded: the exporters encode in plain PHP'),
+            self::row('OTEL_PHP_AUTOLOAD_ENABLED', self::isTrue(self::sdk(Variables::OTEL_PHP_AUTOLOAD_ENABLED)), 'true', 'not true: the SDK does not start'),
+            self::row('SDK enabled', ! Sdk::isDisabled(), 'OTEL_SDK_DISABLED is not true', 'OTEL_SDK_DISABLED=true'),
+            self::row(
                 'FailFastTransportRegistrar',
                 self::registered(static fn (): bool => Registry::transportFactory('http') instanceof FailFastTransportFactory),
                 'the http transport is the fail-fast one',
                 "the http transport is the SDK's: list the registrar in the app's extra.spi",
             ),
-            self::check(
+            self::row(
                 'ScrubbingExportersRegistrar',
                 self::registered(static fn (): bool => Registry::spanExporterFactory('otlp') instanceof ScrubbingSpanExporterFactory
                     && Registry::logRecordExporterFactory('otlp') instanceof ScrubbingLogRecordExporterFactory),
                 'the otlp exporters scrub',
                 "the otlp exporters are the SDK's: list the registrar in the app's extra.spi",
             ),
-            self::check(
+            self::row(
                 'opentelemetry-auto-laravel',
                 InstalledVersions::isInstalled('open-telemetry/opentelemetry-auto-laravel'),
                 'installed',
@@ -69,9 +74,15 @@ final class DoctorCommand extends Command
             ),
             self::collector($endpoint),
             self::breaker($endpoint),
-            self::warning('zend.exception_ignore_args', (bool) filter_var(ini_get('zend.exception_ignore_args'), FILTER_VALIDATE_BOOL), 'On', 'Off: exception traces carry argument values'),
-            self::warning('OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT', Env::string('OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT') !== null, (string) Env::string('OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT'), 'not set: long values are sent whole'),
-            self::warning('OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN', self::isTrue('OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN'), 'true', "not true: a log's context is one nested attribute"),
+            self::row('zend.exception_ignore_args', (bool) filter_var(ini_get('zend.exception_ignore_args'), FILTER_VALIDATE_BOOL), 'On', 'Off: exception traces carry argument values', self::WARN),
+            self::row(
+                'OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT',
+                $lengthLimit !== null,
+                (string) $lengthLimit,
+                'not set: long values are sent whole',
+                self::WARN,
+            ),
+            self::row('OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN', self::isTrue(Env::string('OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN')), 'true', "not true: a log's context is one nested attribute", self::WARN),
             self::sampler(),
             self::batchDelay(),
         ];
@@ -84,24 +95,27 @@ final class DoctorCommand extends Command
     }
 
     /**
-     * @return array{0: string, 1: string, 2: string}
+     * @return Row
      */
-    private static function check(string $name, bool $passed, string $ok, string $failed): array
+    private static function row(string $name, bool $passed, string $ok, string $notOk, string $level = self::FAIL): array
     {
-        return [$name, $passed ? self::OK : self::FAIL, $passed ? $ok : $failed];
+        return [$name, $passed ? self::OK : $level, $passed ? $ok : $notOk];
+    }
+
+    private static function isTrue(?string $value): bool
+    {
+        return strtolower((string) $value) === 'true';
     }
 
     /**
-     * @return array{0: string, 1: string, 2: string}
+     * An SDK variable as the SDK resolves it, unvalidated: a malformed value is shown, not thrown.
      */
-    private static function warning(string $name, bool $passed, string $ok, string $warning): array
+    private static function sdk(string $name): ?string
     {
-        return [$name, $passed ? self::OK : self::WARN, $passed ? $ok : $warning];
-    }
+        $resolver = CompositeResolver::instance();
+        $value = $resolver->hasVariable($name) ? $resolver->resolve($name) : null;
 
-    private static function isTrue(string $name): bool
-    {
-        return strtolower((string) Env::string($name)) === 'true';
+        return is_scalar($value) ? (string) $value : null;
     }
 
     /**
@@ -120,7 +134,7 @@ final class DoctorCommand extends Command
      * A TCP connect to the collector's host and port within the export timeout: what an export needs
      * before it can send anything.
      *
-     * @return array{0: string, 1: string, 2: string}
+     * @return Row
      */
     private static function collector(string $endpoint): array
     {
@@ -128,7 +142,9 @@ final class DoctorCommand extends Command
         $host = $parts['host'] ?? '';
         $port = $parts['port'] ?? (($parts['scheme'] ?? 'http') === 'https' ? 443 : 80);
         $address = (str_contains($host, ':') && ! str_starts_with($host, '[') ? "[{$host}]" : $host).':'.$port;
-        $timeoutMs = Env::int('OTEL_EXPORTER_OTLP_TRACES_TIMEOUT', Env::int('OTEL_EXPORTER_OTLP_TIMEOUT', self::DEFAULT_TIMEOUT_MS));
+        $timeoutMs = (int) (self::sdk(Variables::OTEL_EXPORTER_OTLP_TRACES_TIMEOUT)
+            ?? self::sdk(Variables::OTEL_EXPORTER_OTLP_TIMEOUT)
+            ?? Defaults::OTEL_EXPORTER_OTLP_TIMEOUT);
 
         if ($host === '') {
             return ['collector', self::FAIL, "no host in the endpoint {$endpoint}"];
@@ -146,7 +162,7 @@ final class DoctorCommand extends Command
     }
 
     /**
-     * @return array{0: string, 1: string, 2: string}
+     * @return Row
      */
     private static function breaker(string $endpoint): array
     {
@@ -164,11 +180,11 @@ final class DoctorCommand extends Command
     }
 
     /**
-     * @return array{0: string, 1: string, 2: string}
+     * @return Row
      */
     private static function sampler(): array
     {
-        $sampler = Env::string('OTEL_TRACES_SAMPLER') ?? 'parentbased_always_on';
+        $sampler = self::sdk(Variables::OTEL_TRACES_SAMPLER) ?? Defaults::OTEL_TRACES_SAMPLER;
 
         return str_starts_with($sampler, 'parentbased_')
             ? ['OTEL_TRACES_SAMPLER', self::WARN, "{$sampler}: a client's traceparent with sampled=0 hides its request; use always_on on public services"]
@@ -176,11 +192,11 @@ final class DoctorCommand extends Command
     }
 
     /**
-     * @return array{0: string, 1: string, 2: string}
+     * @return Row
      */
     private static function batchDelay(): array
     {
-        $delay = Env::string('OTEL_BSP_SCHEDULE_DELAY');
+        $delay = self::sdk(Variables::OTEL_BSP_SCHEDULE_DELAY);
 
         if ($delay === null && InstalledVersions::isInstalled('laravel/octane')) {
             return ['OTEL_BSP_SCHEDULE_DELAY', self::WARN, 'the default 5000 ms under Octane: a request that ends past it exports inline; FlushTelemetry sends each request anyway'];
