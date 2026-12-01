@@ -87,12 +87,33 @@ final class Scrub
             }
 
             $clean[$name] = match (true) {
-                preg_match(self::SECRET_NAME, $name) === 1 => self::REDACTED,
+                preg_match(self::SECRET_NAME, (string) $name) === 1 => self::REDACTED,
                 $name === 'url.full' && is_string($value) => self::url($value),
-                is_string($value) => self::text($value),
-                is_array($value) => array_map(static fn (mixed $item): mixed => is_string($item) ? self::text($item) : $item, $value),
-                default => $value,
+                default => self::value($value),
             };
+        }
+
+        return $clean;
+    }
+
+    /**
+     * A value at any depth: a log context arrives as one nested array unless the log watcher flattens it,
+     * so a secret-named key or a URL can sit several levels down. Keys of a list are not names.
+     */
+    private static function value(mixed $value): mixed
+    {
+        if (is_string($value)) {
+            return self::text($value);
+        }
+
+        if (! is_array($value)) {
+            return $value;
+        }
+
+        $clean = [];
+
+        foreach ($value as $key => $item) {
+            $clean[$key] = is_string($key) && preg_match(self::SECRET_NAME, $key) === 1 ? self::REDACTED : self::value($item);
         }
 
         return $clean;

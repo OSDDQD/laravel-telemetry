@@ -95,3 +95,22 @@ it('masks the value of an attribute named like a secret, whatever the value', fu
         'game' => 'crash',
     ]);
 });
+
+it('cleans nested values: a secret-named key and text at any depth', function () {
+    // auto-laravel's log watcher without OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN: the whole context in one attribute.
+    $clean = Scrub::attributes([
+        'context' => [
+            'user' => ['id' => 7, 'password' => 'hunter2'],
+            'request' => ['url' => 'https://c.example/w?token=x', 'headers' => ['authorization' => ['Basic abc']]],
+            'urls' => ['https://c.example/w?token=x', 7],
+        ],
+    ]);
+
+    expect($clean)->toBe([
+        'context' => [
+            'user' => ['id' => 7, 'password' => '<redacted>'],
+            'request' => ['url' => 'https://c.example/w', 'headers' => ['authorization' => '<redacted>']],
+            'urls' => ['https://c.example/w', 7],
+        ],
+    ]);
+});

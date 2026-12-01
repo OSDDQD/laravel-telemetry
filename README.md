@@ -7,7 +7,7 @@ and the SDK's autoloader. It doesn't instrument anything itself. It changes how 
 | Piece | What it does | How it's switched on |
 |---|---|---|
 | `FailFastTransportRegistrar` | OTLP/HTTP without retries, behind a breaker: after a failed export every export is dropped for `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` seconds (default 30, `0` disables it), and one probe at a time tries again. All processes of a container share the state through a file in the temp directory. | `extra.spi` in the app's composer.json |
-| `ScrubbingExportersRegistrar` | Wraps the `otlp` span and log exporters. It strips URL credentials (`scheme://user:pass@`, any scheme), query strings, stack traces, SQL statements, duplicate-key values, cache keys and secret-named attributes. It drops the lifetime spans of long-running commands and empty-queue `receive` polls, and it drops PHP deprecation notices from logs. | `extra.spi` in the app's composer.json |
+| `ScrubbingExportersRegistrar` | Wraps the `otlp` span and log exporters. It strips URL credentials (`scheme://user:pass@`, any scheme), query strings, stack traces, SQL statements, duplicate-key values, cache keys and secret-named attributes, at any depth of a nested value. It drops the lifetime spans of long-running commands and empty-queue `receive` polls, and it drops PHP deprecation notices from logs. | `extra.spi` in the app's composer.json |
 | `TelemetryServiceProvider` / `FlushTelemetry` | Under Octane, sends each request's spans and logs on `OperationReleased`, once the client is gone, and clears any scope a crashed request left open. | Laravel package discovery (no-op without Octane) |
 | `Sentry\AttachTraceId` | Sentry `before_send`: tags the event with the current `trace_id` and drops the request's query string and URL credentials. | `config/sentry.php` |
 | `Sentry\ScrubSentryEvent` | Does the same as `AttachTraceId`, plus drops headers, cookies and body and scrubs exception and breadcrumb texts. | `config/sentry.php` |
@@ -55,6 +55,8 @@ Sentry hooks, in `config/sentry.php` (array callables survive `config:cache`):
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` | `30` | Seconds to drop exports after a failed one; `0` turns the breaker off. |
 | `TELEMETRY_LONG_RUNNING_COMMANDS` | empty | The app's own daemons, as comma-separated artisan names (`orders:daemon,feeds:*`). Their `Command …` spans aren't sent. `octane:*`, `horizon[:*]`, `queue:work`, `queue:listen` and `schedule:work` are always dropped. |
+
+Set `OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN=true`. Without it auto-laravel's log watcher sends a log's whole context as one nested `context` attribute. The scrubbing reaches nested values too, so it doesn't depend on the flag, but flat keys are easier to query.
 
 Keep `OTEL_EXPORTER_OTLP_TIMEOUT` short (for example `500`) when the collector is close. With the breaker, a dead collector then costs one wait per cooldown, not one per request.
 
