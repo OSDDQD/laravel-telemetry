@@ -56,6 +56,7 @@ The package reads its variables the way the SDK reads `OTEL_*`: the process envi
 | Variable | Default | Meaning |
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` | `30` | Seconds to drop exports after a failed one; `0` turns the breaker off. |
+| `TELEMETRY_SECRET_NAMES` | empty | The app's own secret attribute names, as comma-separated fragments (`x-partner-sig,wallet.seed`). A name that contains one, in any case, has its value masked like the built-in names. The fragments are literal text, not patterns. |
 | `TELEMETRY_LONG_RUNNING_COMMANDS` | empty | The app's own daemons, as comma-separated artisan names (`orders:daemon,feeds:*`). Their `Command …` spans aren't sent. `octane:*`, `horizon[:*]`, `queue:work`, `queue:listen` and `schedule:work` are always dropped. |
 
 ## Recommended environment

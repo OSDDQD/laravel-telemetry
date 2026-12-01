@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Osddqd\LaravelTelemetry\Scrub;
 
+use Osddqd\LaravelTelemetry\Support\Env;
+
 /**
  * What the app never lets into a span, a log record or a Sentry event, whatever the collector
  * does later. The sources are the instrumentation's own: the server span carries the request's
@@ -14,6 +16,12 @@ namespace Osddqd\LaravelTelemetry\Scrub;
 final class Scrub
 {
     public const string REDACTED = '<redacted>';
+
+    /**
+     * The app's own secret name fragments, comma-separated, matched literally and in any case on top
+     * of {@see SECRET_NAME} (`x-partner-sig,wallet.seed`).
+     */
+    public const string SECRET_NAMES_ENV = 'TELEMETRY_SECRET_NAMES';
 
     /**
      * Attributes that are dropped whole, wherever they sit: the query string (the URL keeps its
@@ -33,9 +41,9 @@ final class Scrub
      * this does not wait for it. The short words count only as a whole part of the name (`user.pin`,
      * `otp_code`), not inside another word (`ping`, `design`, `author`).
      */
-    private const string SECRET_NAME = '/password|passwd|secret|token|api[_-]?key|authorization|cookie|signature|bearer'
+    private const string SECRET_NAME = 'password|passwd|secret|token|api[_-]?key|authorization|cookie|signature|bearer'
         .'|private[_-]?key|access[_-]?key|passphrase|credential|session[._-]?id|mnemonic|cvv|card[_-]?(?:number|no)'
-        .'|(?:^|[._-])(?:otp|pin|sign|auth)(?:$|[._-])/i';
+        .'|(?:^|[._-])(?:otp|pin|sign|auth)(?:$|[._-])';
 
     /**
      * The user and password of a URL of any scheme (`redis://default:pass@redis:6379`), which a connection
@@ -55,6 +63,22 @@ final class Scrub
      * @var array<string, bool>
      */
     private static array $secretNames = [];
+
+    /**
+     * {@see SECRET_NAME} with the app's fragments, built once per process.
+     */
+    private static ?string $secretNamePattern = null;
+
+    /**
+     * Forgets the name decisions and the app's fragments, so the env is read again.
+     *
+     * @internal
+     */
+    public static function reset(): void
+    {
+        self::$secretNames = [];
+        self::$secretNamePattern = null;
+    }
 
     /**
      * A URL without its credentials, query string and fragment.
@@ -174,7 +198,14 @@ final class Scrub
             self::$secretNames = [];
         }
 
-        return self::$secretNames[$name] = preg_match(self::SECRET_NAME, $name) === 1;
+        return self::$secretNames[$name] = preg_match(self::$secretNamePattern ??= self::secretNamePattern(), $name) === 1;
+    }
+
+    private static function secretNamePattern(): string
+    {
+        $extra = array_map(static fn (string $fragment): string => preg_quote($fragment, '/'), Env::list(self::SECRET_NAMES_ENV));
+
+        return '/'.implode('|', [self::SECRET_NAME, ...$extra]).'/i';
     }
 
     /**
