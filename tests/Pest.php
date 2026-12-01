@@ -10,6 +10,7 @@ use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScopeFactory;
 use OpenTelemetry\SDK\Logs\Exporter\InMemoryExporter as InMemoryLogExporter;
 use OpenTelemetry\SDK\Logs\LoggerProvider;
 use OpenTelemetry\SDK\Logs\Processor\BatchLogRecordProcessor;
+use OpenTelemetry\SDK\Registry;
 use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter as InMemorySpanExporter;
 use OpenTelemetry\SDK\Trace\SpanProcessor\BatchSpanProcessor;
 use OpenTelemetry\SDK\Trace\TracerProvider;
@@ -46,5 +47,44 @@ function withBatchingSdk(Closure $test): void
     } finally {
         Globals::reset();
         putenv($before === false ? 'OTEL_SDK_DISABLED' : "OTEL_SDK_DISABLED={$before}");
+    }
+}
+
+/**
+ * Runs the callback and puts the process-wide Registry back as it was, for the tests after it.
+ */
+function withSavedRegistry(Closure $test): void
+{
+    $registry = new ReflectionClass(Registry::class);
+    $saved = collect(['spanExporterFactories', 'logRecordExporterFactories', 'transportFactories', 'registrarsRun', 'registrarsLoaded'])
+        ->mapWithKeys(fn (string $property): array => [$property => $registry->getStaticPropertyValue($property)]);
+
+    try {
+        $test();
+    } finally {
+        $saved->each(fn (mixed $value, string $property) => $registry->setStaticPropertyValue($property, $value));
+    }
+}
+
+/**
+ * Runs the callback with these environment variables set (null unsets one), and puts them back.
+ *
+ * @param  array<string, string|null>  $env
+ */
+function withEnv(array $env, Closure $test): mixed
+{
+    $before = [];
+
+    foreach ($env as $name => $value) {
+        $before[$name] = getenv($name);
+        putenv($value === null ? $name : "{$name}={$value}");
+    }
+
+    try {
+        return $test();
+    } finally {
+        foreach ($before as $name => $value) {
+            putenv($value === false ? $name : "{$name}={$value}");
+        }
     }
 }

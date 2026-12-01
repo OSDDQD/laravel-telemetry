@@ -16,22 +16,6 @@ use Osddqd\LaravelTelemetry\Scrub\ScrubbingSpanExporter;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingSpanExporterFactory;
 use Osddqd\LaravelTelemetry\Transport\FailFastTransportFactory;
 
-/**
- * Runs the callback and puts the process-wide Registry back as it was, for the tests after it.
- */
-function withSavedRegistry(Closure $test): void
-{
-    $registry = new ReflectionClass(Registry::class);
-    $saved = collect(['spanExporterFactories', 'logRecordExporterFactories', 'transportFactories', 'registrarsRun', 'registrarsLoaded'])
-        ->mapWithKeys(fn (string $property): array => [$property => $registry->getStaticPropertyValue($property)]);
-
-    try {
-        $test();
-    } finally {
-        $saved->each(fn (mixed $value, string $property) => $registry->setStaticPropertyValue($property, $value));
-    }
-}
-
 it('is opt-in: the package lists no registrar for the SDK to discover', function () {
     $composer = json_decode((string) file_get_contents(__DIR__.'/../../composer.json'), true, flags: JSON_THROW_ON_ERROR);
 

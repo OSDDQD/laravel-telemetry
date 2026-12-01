@@ -2,7 +2,6 @@
 
 declare(strict_types=1);
 
-use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Instrumentation\Configurator;
@@ -20,36 +19,27 @@ use Osddqd\LaravelTelemetry\TelemetryServiceProvider;
  */
 function withPropagation(array $env, Closure $test): void
 {
-    $env += ['OTEL_SDK_DISABLED' => 'false'];
-    $before = array_map(getenv(...), array_combine(array_keys($env), array_keys($env)));
-
-    foreach ($env as $name => $value) {
-        putenv("{$name}={$value}");
-    }
-
-    Globals::reset();
-    Globals::registerInitializer(fn (Configurator $configurator): Configurator => $configurator
-        ->withTracerProvider(new TracerProvider)
-        ->withPropagator(TraceContextPropagator::getInstance()));
-
-    try {
-        app()->register(TelemetryServiceProvider::class, force: true);
-        $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('GET /orders')->startSpan();
-        $scope = $span->activate();
+    withEnv($env + ['OTEL_SDK_DISABLED' => 'false'], function () use ($test): void {
+        Globals::reset();
+        Globals::registerInitializer(fn (Configurator $configurator): Configurator => $configurator
+            ->withTracerProvider(new TracerProvider)
+            ->withPropagator(TraceContextPropagator::getInstance()));
 
         try {
-            $test($span);
-        } finally {
-            $scope->detach();
-            $span->end();
-        }
-    } finally {
-        Globals::reset();
+            app()->register(TelemetryServiceProvider::class, force: true);
+            $span = Globals::tracerProvider()->getTracer('test')->spanBuilder('GET /orders')->startSpan();
+            $scope = $span->activate();
 
-        foreach ($before as $name => $value) {
-            putenv($value === false ? $name : "{$name}={$value}");
+            try {
+                $test($span);
+            } finally {
+                $scope->detach();
+                $span->end();
+            }
+        } finally {
+            Globals::reset();
         }
-    }
+    });
 }
 
 /**

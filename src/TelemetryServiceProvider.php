@@ -11,6 +11,7 @@ use Illuminate\Queue\Events\WorkerStopping;
 use Illuminate\Support\ServiceProvider;
 use Laravel\Octane\Events\OperationReleased;
 use OpenTelemetry\SDK\Sdk;
+use Osddqd\LaravelTelemetry\Console\DoctorCommand;
 use Osddqd\LaravelTelemetry\Http\PropagateTraceContext;
 use Osddqd\LaravelTelemetry\Octane\FlushTelemetry;
 use Osddqd\LaravelTelemetry\Queue\FlushTelemetry as FlushQueueTelemetry;
@@ -22,6 +23,7 @@ use Osddqd\LaravelTelemetry\Support\Env;
  * - Octane's request cycle ({@see FlushTelemetry}). Without Octane installed it does nothing, and under
  *   classic FrankenPHP or PHP-FPM the event never fires.
  * - A queue worker's loop ({@see FlushQueueTelemetry}): what a job recorded is sent before the next one.
+ * - `php artisan telemetry:doctor` ({@see DoctorCommand}).
  * - The trace context on `Http::` requests to the app's own services ({@see PropagateTraceContext}),
  *   when `TELEMETRY_PROPAGATE_HOSTS` lists them and the SDK is on.
  *
@@ -41,6 +43,10 @@ final class TelemetryServiceProvider extends ServiceProvider
         }
 
         $this->propagateTraceContext();
+
+        if ($this->app->runningInConsole()) {
+            $this->commands([DoctorCommand::class]);
+        }
     }
 
     private function propagateTraceContext(): void
