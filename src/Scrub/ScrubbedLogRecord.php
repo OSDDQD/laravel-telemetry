@@ -6,14 +6,14 @@ namespace Osddqd\LaravelTelemetry\Scrub;
 
 use OpenTelemetry\API\Trace\SpanContextInterface;
 use OpenTelemetry\Context\ContextInterface;
-use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Common\Attribute\AttributesInterface;
 use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScopeInterface;
 use OpenTelemetry\SDK\Logs\ReadableLogRecord;
 use OpenTelemetry\SDK\Resource\ResourceInfo;
 
 /**
- * A log record as the exporter sees it, with {@see Scrub} applied to its body and attributes.
+ * A log record as the exporter sees it, with {@see Scrub} applied to its body and attributes, once:
+ * the OTLP converter asks for the attributes twice.
  *
  * The SDK's record is a class, not an interface, and cannot be edited after it is emitted, so this
  * extends it and answers every getter itself. It never calls the parent constructor: the parent's
@@ -21,7 +21,19 @@ use OpenTelemetry\SDK\Resource\ResourceInfo;
  */
 final class ScrubbedLogRecord extends ReadableLogRecord
 {
-    public function __construct(private readonly ReadableLogRecord $record) {}
+    private readonly mixed $scrubbedBody;
+
+    /**
+     * @var AttributesInterface<string, mixed>
+     */
+    private readonly AttributesInterface $scrubbedAttributes;
+
+    public function __construct(private readonly ReadableLogRecord $record)
+    {
+        $body = $record->getBody();
+        $this->scrubbedBody = is_string($body) ? Scrub::text($body) : $body;
+        $this->scrubbedAttributes = ScrubbedAttributes::of($record->getAttributes());
+    }
 
     public function getInstrumentationScope(): InstrumentationScopeInterface
     {
@@ -65,9 +77,7 @@ final class ScrubbedLogRecord extends ReadableLogRecord
 
     public function getBody(): mixed
     {
-        $body = $this->record->getBody();
-
-        return is_string($body) ? Scrub::text($body) : $body;
+        return $this->scrubbedBody;
     }
 
     public function getEventName(): ?string
@@ -80,6 +90,6 @@ final class ScrubbedLogRecord extends ReadableLogRecord
      */
     public function getAttributes(): AttributesInterface
     {
-        return Attributes::create(Scrub::attributes($this->record->getAttributes()->toArray()));
+        return $this->scrubbedAttributes;
     }
 }

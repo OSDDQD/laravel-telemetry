@@ -56,7 +56,7 @@ Sentry hooks, in `config/sentry.php` (array callables survive `config:cache`):
 | `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` | `30` | Seconds to drop exports after a failed one; `0` turns the breaker off. |
 | `TELEMETRY_LONG_RUNNING_COMMANDS` | empty | The app's own daemons, as comma-separated artisan names (`orders:daemon,feeds:*`). Their `Command …` spans aren't sent. `octane:*`, `horizon[:*]`, `queue:work`, `queue:listen` and `schedule:work` are always dropped. |
 
-Set `OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN=true`. Without it auto-laravel's log watcher sends a log's whole context as one nested `context` attribute. The scrubbing reaches nested values too, so it doesn't depend on the flag, but flat keys are easier to query.
+Set `OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN=true`. Without it auto-laravel's log watcher sends a log's whole context as one nested `context` attribute. The scrubbing reaches nested values too, so it doesn't depend on the flag, but flat keys are easier to query. (0.1.0 dropped that nested attribute on export; from 0.1.1 it is sent, scrubbed, with the SDK's dropped-attribute counts intact.)
 
 Keep `OTEL_EXPORTER_OTLP_TIMEOUT` short (for example `500`) when the collector is close. With the breaker, a dead collector then costs one wait per cooldown, not one per request.
 

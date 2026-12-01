@@ -15,9 +15,12 @@ use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScopeFactory;
 use OpenTelemetry\SDK\Logs\Exporter\InMemoryExporter as InMemoryLogExporter;
 use OpenTelemetry\SDK\Logs\LoggerProvider;
 use OpenTelemetry\SDK\Logs\Processor\SimpleLogRecordProcessor;
+use OpenTelemetry\SDK\Logs\ReadableLogRecord;
 use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter as InMemorySpanExporter;
+use OpenTelemetry\SDK\Trace\SpanLimitsBuilder;
 use OpenTelemetry\SDK\Trace\SpanProcessor\SimpleSpanProcessor;
 use OpenTelemetry\SDK\Trace\TracerProvider;
+use Osddqd\LaravelTelemetry\Scrub\ScrubbedLogRecord;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingLogRecordExporter;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingSpanExporter;
 
@@ -218,4 +221,57 @@ it('does not send the deprecation notices that the app keeps on the null channel
 
     expect(array_map(fn ($record) => $record->getBody(), $memory->getStorage()->getArrayCopy()))
         ->toBe(['partner request refused', 'the deprecated route was called']);
+});
+
+it('passes on how many attributes the SDK dropped for its limits', function () {
+    $memory = new InMemorySpanExporter;
+    $limits = (new SpanLimitsBuilder)->setAttributeCountLimit(2)->setAttributePerEventCountLimit(1)->build();
+    $tracer = (new TracerProvider(new SimpleSpanProcessor(new ScrubbingSpanExporter($memory)), spanLimits: $limits))->getTracer('test');
+
+    $span = $tracer->spanBuilder('GET /x')->setAttributes(['a' => 1, 'b' => 2, 'c' => 3, 'd' => 4])->startSpan();
+    $span->addEvent('retry', ['attempt' => 1, 'delay' => 2, 'reason' => 'x']);
+    $span->end();
+
+    $sent = $memory->getSpans()[0];
+
+    expect($sent->getAttributes()->toArray())->toBe(['a' => 1, 'b' => 2])
+        ->and($sent->getAttributes()->getDroppedAttributesCount())->toBe(2)
+        ->and($sent->getEvents()[0]->getAttributes()->getDroppedAttributesCount())->toBe(2);
+});
+
+it('sends the nested context of a log record scrubbed, with the count the SDK dropped', function () {
+    $memory = new InMemoryLogExporter;
+    putenv('OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT=2');
+
+    try {
+        $logger = (new LoggerProvider(new SimpleLogRecordProcessor(new ScrubbingLogRecordExporter($memory)), new InstrumentationScopeFactory(Attributes::factory())))
+            ->getLogger('test');
+    } finally {
+        putenv('OTEL_LOGRECORD_ATTRIBUTE_COUNT_LIMIT');
+    }
+
+    // auto-laravel's log watcher without OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN: the whole context in one attribute.
+    $logger->emit((new LogRecord('login failed'))->setAttributes([
+        'context' => ['user' => ['id' => 7, 'password' => 'hunter2'], 'url' => 'https://c.example/w?token=x'],
+        'game' => 'crash',
+        'over_the_limit' => 1,
+    ]));
+
+    $attributes = $memory->getStorage()[0]->getAttributes();
+
+    expect($attributes->toArray())->toBe([
+        'context' => ['user' => ['id' => 7, 'password' => '<redacted>'], 'url' => 'https://c.example/w'],
+        'game' => 'crash',
+    ])->and($attributes->getDroppedAttributesCount())->toBe(1);
+});
+
+it('answers every getter of the SDK log record itself, so a new one cannot read the parent it never built', function () {
+    $getters = collect((new ReflectionClass(ReadableLogRecord::class))->getMethods(ReflectionMethod::IS_PUBLIC))
+        ->filter(fn (ReflectionMethod $method): bool => $method->getDeclaringClass()->getName() === ReadableLogRecord::class && ! $method->isConstructor())
+        ->map(fn (ReflectionMethod $method): string => $method->getName());
+
+    $inherited = $getters->reject(fn (string $name): bool => (new ReflectionMethod(ScrubbedLogRecord::class, $name))->getDeclaringClass()->getName() === ScrubbedLogRecord::class);
+
+    expect($getters)->not->toBeEmpty()
+        ->and($inherited->values()->all())->toBe([]);
 });

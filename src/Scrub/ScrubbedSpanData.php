@@ -6,26 +6,54 @@ namespace Osddqd\LaravelTelemetry\Scrub;
 
 use OpenTelemetry\API\Trace\SpanContextInterface;
 use OpenTelemetry\API\Trace\StatusCode;
-use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Common\Attribute\AttributesInterface;
 use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScopeInterface;
 use OpenTelemetry\SDK\Resource\ResourceInfo;
 use OpenTelemetry\SDK\Trace\Event;
+use OpenTelemetry\SDK\Trace\EventInterface;
 use OpenTelemetry\SDK\Trace\SpanDataInterface;
 use OpenTelemetry\SDK\Trace\StatusData;
 use OpenTelemetry\SDK\Trace\StatusDataInterface;
 
 /**
  * A finished span as the exporter sees it, with {@see Scrub} applied to its name, status, attributes
- * and events. A span cannot be edited once it ended, so the exporter gets this view of it.
+ * and events. A span cannot be edited once it ended, so the exporter gets this view of it. Every
+ * scrubbed part is computed once, here: the OTLP converter asks for some of them more than once.
  */
 final readonly class ScrubbedSpanData implements SpanDataInterface
 {
-    public function __construct(private SpanDataInterface $span) {}
+    private string $name;
+
+    private StatusDataInterface $status;
+
+    /**
+     * @var AttributesInterface<string, mixed>
+     */
+    private AttributesInterface $attributes;
+
+    /**
+     * @var list<EventInterface>
+     */
+    private array $events;
+
+    public function __construct(private SpanDataInterface $span)
+    {
+        $this->name = Scrub::text($span->getName());
+        $this->status = self::scrubbedStatus($span->getStatus());
+        $this->attributes = ScrubbedAttributes::of($span->getAttributes());
+        $this->events = array_values(array_map(
+            static fn (EventInterface $event): EventInterface => new Event(
+                $event->getName(),
+                $event->getEpochNanos(),
+                ScrubbedAttributes::of($event->getAttributes(), $event->getName()),
+            ),
+            $span->getEvents(),
+        ));
+    }
 
     public function getName(): string
     {
-        return Scrub::text($this->span->getName());
+        return $this->name;
     }
 
     public function getKind(): int
@@ -60,13 +88,7 @@ final readonly class ScrubbedSpanData implements SpanDataInterface
 
     public function getStatus(): StatusDataInterface
     {
-        $status = $this->span->getStatus();
-
-        if ($status->getCode() !== StatusCode::STATUS_ERROR || $status->getDescription() === '') {
-            return $status;
-        }
-
-        return StatusData::create($status->getCode(), Scrub::text($status->getDescription()));
+        return $this->status;
     }
 
     public function getStartEpochNanos(): int
@@ -79,19 +101,15 @@ final readonly class ScrubbedSpanData implements SpanDataInterface
      */
     public function getAttributes(): AttributesInterface
     {
-        return self::scrubbed($this->span->getAttributes());
+        return $this->attributes;
     }
 
+    /**
+     * @return list<EventInterface>
+     */
     public function getEvents(): array
     {
-        return array_map(
-            static fn ($event): Event => new Event(
-                $event->getName(),
-                $event->getEpochNanos(),
-                self::scrubbed($event->getAttributes(), $event->getName()),
-            ),
-            $this->span->getEvents(),
-        );
+        return $this->events;
     }
 
     public function getLinks(): array
@@ -129,12 +147,12 @@ final readonly class ScrubbedSpanData implements SpanDataInterface
         return $this->span->getTotalDroppedLinks();
     }
 
-    /**
-     * @param  AttributesInterface<string, mixed>  $attributes
-     * @return AttributesInterface<string, mixed>
-     */
-    private static function scrubbed(AttributesInterface $attributes, ?string $eventName = null): AttributesInterface
+    private static function scrubbedStatus(StatusDataInterface $status): StatusDataInterface
     {
-        return Attributes::create(Scrub::attributes($attributes->toArray(), $eventName));
+        if ($status->getCode() !== StatusCode::STATUS_ERROR || $status->getDescription() === '') {
+            return $status;
+        }
+
+        return StatusData::create($status->getCode(), Scrub::text($status->getDescription()));
     }
 }
