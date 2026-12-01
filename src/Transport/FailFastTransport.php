@@ -61,7 +61,7 @@ final class FailFastTransport implements TransportInterface
     }
 
     /**
-     * @return FutureInterface<?string>
+     * @return FutureInterface<mixed> what the inner transport answers: the collector's response body or null
      */
     public function send(string $payload, ?CancellationInterface $cancellation = null): FutureInterface
     {
@@ -80,7 +80,7 @@ final class FailFastTransport implements TransportInterface
         }
 
         return $this->inner->send($payload, $cancellation)
-            ->map(function (?string $response) use ($probe): ?string {
+            ->map(function (mixed $response) use ($probe): mixed {
                 if ($probe) {
                     @unlink($this->marker);
                 }

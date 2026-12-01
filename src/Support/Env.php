@@ -24,7 +24,7 @@ final class Env
 
         if (! self::filled($value)) {
             $value = get_cfg_var($name);
-            $value = is_array($value) ? implode(',', $value) : $value;
+            $value = is_array($value) ? implode(',', array_filter($value, is_string(...))) : $value;
         }
 
         return self::filled($value) ? trim($value) : null;

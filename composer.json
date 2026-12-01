@@ -14,7 +14,8 @@
     },
     "require-dev": {
         "guzzlehttp/guzzle": "^7.9",
-        "laravel/octane": "^2.5",
+        "larastan/larastan": "^3.15",
+        "laravel/octane": "^2.24",
         "laravel/pint": "^1.30",
         "mockery/mockery": "^1.6",
         "orchestra/testbench": "^10.0 || ^11.0",
@@ -25,7 +26,7 @@
         "ext-opentelemetry": "The hooks that open-telemetry/opentelemetry-auto-laravel instruments the app with",
         "ext-protobuf": "Native protobuf encoding for the OTLP exporters, much faster than the pure-PHP fallback",
         "open-telemetry/opentelemetry-auto-laravel": "The instrumentation whose spans and logs this package exports",
-        "laravel/octane": "FlushTelemetry sends each request's telemetry when Octane releases it",
+        "laravel/octane": "FlushTelemetry sends each request's telemetry when Octane (2.24 or later) releases it",
         "sentry/sentry-laravel": "AttachTraceId and ScrubSentryEvent are its before_send hooks"
     },
     "autoload": {
@@ -47,7 +48,8 @@
     },
     "scripts": {
         "test": "pest",
-        "lint": "pint --test"
+        "lint": "pint --test",
+        "analyse": "phpstan analyse --memory-limit=1G"
     },
     "config": {
         "sort-packages": true,

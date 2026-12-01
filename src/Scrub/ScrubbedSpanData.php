@@ -41,14 +41,14 @@ final readonly class ScrubbedSpanData implements SpanDataInterface
         $this->name = Scrub::text($span->getName());
         $this->status = self::scrubbedStatus($span->getStatus());
         $this->attributes = ScrubbedAttributes::of($span->getAttributes());
-        $this->events = array_values(array_map(
+        $this->events = array_map(
             static fn (EventInterface $event): EventInterface => new Event(
                 $event->getName(),
                 $event->getEpochNanos(),
                 ScrubbedAttributes::of($event->getAttributes(), $event->getName()),
             ),
             $span->getEvents(),
-        ));
+        );
     }
 
     public function getName(): string

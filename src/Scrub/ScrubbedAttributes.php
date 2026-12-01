@@ -28,9 +28,15 @@ final class ScrubbedAttributes implements AttributesInterface, IteratorAggregate
         private readonly int $droppedAttributesCount,
     ) {}
 
+    /**
+     * @param  AttributesInterface<string, mixed>  $original
+     */
     public static function of(AttributesInterface $original, ?string $eventName = null): self
     {
-        return new self(Scrub::attributes($original->toArray(), $eventName), $original->getDroppedAttributesCount());
+        /** @var array<string, mixed> $attributes the SDK keys every attribute by its name */
+        $attributes = $original->toArray();
+
+        return new self(Scrub::attributes($attributes, $eventName), $original->getDroppedAttributesCount());
     }
 
     public function has(string $name): bool
