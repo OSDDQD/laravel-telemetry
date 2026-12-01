@@ -5,8 +5,10 @@ declare(strict_types=1);
 namespace Osddqd\LaravelTelemetry\Support;
 
 /**
- * Reads the environment the way the OpenTelemetry SDK does. Everything here runs when the SDK builds
- * its exporters from composer's autoloader, before Laravel boots, so `env()` and config are not there.
+ * Reads the environment the way the OpenTelemetry SDK does: the process environment, then `$_SERVER`,
+ * then php.ini (`get_cfg_var()`, a list there joined with commas). Everything here runs when the SDK
+ * builds its exporters from composer's autoloader, before Laravel boots, so `env()`, config and the
+ * app's `.env` are not there.
  *
  * @internal
  */
@@ -14,13 +16,18 @@ final class Env
 {
     public static function string(string $name): ?string
     {
-        $value = $_SERVER[$name] ?? getenv($name);
+        $value = getenv($name);
 
-        if (! is_string($value) || trim($value) === '') {
-            return null;
+        if (! self::filled($value)) {
+            $value = $_SERVER[$name] ?? null;
         }
 
-        return trim($value);
+        if (! self::filled($value)) {
+            $value = get_cfg_var($name);
+            $value = is_array($value) ? implode(',', $value) : $value;
+        }
+
+        return self::filled($value) ? trim($value) : null;
     }
 
     public static function int(string $name, int $default): int
@@ -39,5 +46,13 @@ final class Env
             array_map(trim(...), explode(',', self::string($name) ?? '')),
             static fn (string $item): bool => $item !== '',
         ));
+    }
+
+    /**
+     * @phpstan-assert-if-true string $value
+     */
+    private static function filled(mixed $value): bool
+    {
+        return is_string($value) && trim($value) !== '';
     }
 }

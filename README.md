@@ -51,6 +51,8 @@ Sentry hooks, in `config/sentry.php` (array callables survive `config:cache`):
 
 ## Environment
 
+The package reads its variables the way the SDK reads `OTEL_*`: the process environment, then `$_SERVER`, then php.ini (`TELEMETRY_LONG_RUNNING_COMMANDS = "orders:daemon"` in an ini file works too). The app's `.env` is not one of them: the registrars and the exporters they build run from composer's autoloader, before Laravel loads `.env`. Set every `OTEL_*` and `TELEMETRY_*` variable in the real environment of the process (compose `environment:`, the container's env) or in php.ini.
+
 | Variable | Default | Meaning |
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` | `30` | Seconds to drop exports after a failed one; `0` turns the breaker off. |
