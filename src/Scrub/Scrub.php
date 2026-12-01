@@ -68,7 +68,22 @@ final class Scrub
         $text = (string) preg_replace('/, SQL: .*\)/s', ')', $text);
 
         // The value of a unique key that was hit.
-        return (string) preg_replace("/Duplicate entry '.*?' for key/s", "Duplicate entry '".self::REDACTED."' for key", $text);
+        $text = (string) preg_replace("/Duplicate entry '.*?' for key/s", "Duplicate entry '".self::REDACTED."' for key", $text);
+
+        // The query of a relative URL (`GET /reset?token=…`), after a space, a quote or a bracket.
+        $text = (string) preg_replace('~(^|[\s\'"`(])(/[^\s?#\'"`]*)[?#][^\s\'"`]+~', '$1$2', $text);
+
+        // A value MySQL or MariaDB could not store or cast (`Incorrect datetime value: '…' for column`,
+        // `Truncated incorrect DOUBLE value: '…'`). A quoted table or column name has no `value: ` before it.
+        $text = (string) preg_replace("/(\bvalue: )'.*?'(?=\s+for\s|\s*\(|\s*,|\s*$)/s", "\$1'".self::REDACTED."'", $text);
+
+        // The row PostgreSQL quotes for a key (`Key (email)=(john@doe.com) already exists`).
+        $text = (string) preg_replace('/(\bkey \(.*?\)=\().*?(?=\)(?: already exists| is not present| is still referenced| conflicts with|\.?(?:\s|$)))/si', '$1'.self::REDACTED, $text);
+
+        // A bearer token and a JWT, wherever they are quoted.
+        $text = (string) preg_replace('~\b(bearer)\s+[a-z0-9\-._\~+/]+=*~i', '$1 '.self::REDACTED, $text);
+
+        return (string) preg_replace('/\beyJ[\w-]+\.[\w-]+\.[\w-]*/', self::REDACTED, $text);
     }
 
     /**

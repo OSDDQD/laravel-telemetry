@@ -39,6 +39,41 @@ it('hides the value of a unique key that was hit', function () {
         ->toBe("SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry '<redacted>' for key 'game_sessions_token_unique'");
 });
 
+it('hides a credential or a quoted value in free text', function (string $text, string $clean) {
+    expect(Scrub::text($text))->toBe($clean);
+})->with([
+    'a bearer token' => ['partner said 401 to Authorization: bearer abc.DEF-123_x= at /v1', 'partner said 401 to Authorization: bearer <redacted> at /v1'],
+    'a JWT' => ['rejected eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl as expired', 'rejected <redacted> as expired'],
+    'the query of a relative URL' => ['GET /reset?token=abc failed', 'GET /reset failed'],
+    'a quoted relative URL' => ['redirect to "/login?next=%2Fwallet#top" refused', 'redirect to "/login" refused'],
+    'a MySQL value for a column' => [
+        "SQLSTATE[22007]: Invalid datetime format: 1292 Incorrect datetime value: 'john@doe.com' for column `gs`.`users`.`born_at` at row 1",
+        "SQLSTATE[22007]: Invalid datetime format: 1292 Incorrect datetime value: '<redacted>' for column `gs`.`users`.`born_at` at row 1",
+    ],
+    'a MySQL value of a cast' => [
+        "SQLSTATE[22007]: Invalid datetime format: 1292 Truncated incorrect DOUBLE value: 'tok-123' (Connection: mysql, Host: db, SQL: select 1)",
+        "SQLSTATE[22007]: Invalid datetime format: 1292 Truncated incorrect DOUBLE value: '<redacted>' (Connection: mysql, Host: db)",
+    ],
+    'a PostgreSQL unique key' => [
+        "SQLSTATE[23505]: Unique violation: 7 ERROR:  duplicate key value violates unique constraint \"users_email_unique\"\nDETAIL:  Key (email)=(john@doe.com) already exists.",
+        "SQLSTATE[23505]: Unique violation: 7 ERROR:  duplicate key value violates unique constraint \"users_email_unique\"\nDETAIL:  Key (email)=(<redacted>) already exists.",
+    ],
+    'a PostgreSQL foreign key' => [
+        'DETAIL:  Key (user_id, wallet)=(42, w-(1)) is not present in table "users".',
+        'DETAIL:  Key (user_id, wallet)=(<redacted>) is not present in table "users".',
+    ],
+]);
+
+it('keeps the names of tables, columns and paths in free text', function (string $text) {
+    expect(Scrub::text($text))->toBe($text);
+})->with([
+    "SQLSTATE[42S22]: Column not found: 1054 Unknown column 'foo' in 'field list'",
+    "SQLSTATE[42S02]: Base table or view not found: 1146 Table 'gs.t' doesn't exist",
+    'is it /reset?',
+    'the Authorization header is missing',
+    '#0 /app/app/Foo.php(12): Foo->bar()',
+]);
+
 it('leaves an ordinary message as it is', function () {
     expect(Scrub::text('Session balance memory unavailable'))->toBe('Session balance memory unavailable');
 });
