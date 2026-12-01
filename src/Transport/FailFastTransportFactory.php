@@ -32,14 +32,17 @@ final class FailFastTransportFactory implements TransportFactoryInterface
     }
 
     /**
-     * One marker per collector, so a trace export failure also stops log exports.
+     * One marker per collector, so a trace export failure also stops log exports, and per effective
+     * user: a marker another user wrote in a shared temp directory is one this process could not touch
+     * or remove.
      */
     public static function markerFor(string $endpoint): string
     {
         $parts = parse_url($endpoint) ?: [];
         $collector = ($parts['scheme'] ?? '').'://'.($parts['host'] ?? '').':'.($parts['port'] ?? '');
+        $user = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
 
-        return sys_get_temp_dir().'/otel-export-down-'.hash('xxh3', $collector);
+        return sys_get_temp_dir().'/otel-export-down-'.$user.'-'.hash('xxh3', $collector);
     }
 
     public function create(

@@ -26,7 +26,7 @@ use Throwable;
  * Under Octane a worker keeps its transport, but it is one of many (the server's
  * threads, queue workers, the scheduler), and a property would give each of them its
  * own breaker and its own probe. The marker lives in the temp directory, which all
- * processes of one container share.
+ * processes of one container share, one per collector and effective user.
  *
  * @template CONTENT_TYPE of string
  *
@@ -55,7 +55,7 @@ final class FailFastTransport implements TransportInterface
     {
         $openedAt = $this->openedAt();
 
-        if ($openedAt !== null && time() - $openedAt < $this->cooldownSeconds) {
+        if ($openedAt !== null && $this->isCooling($openedAt)) {
             // A dropped batch reports success: the exporter would log every drop otherwise.
             return new CompletedFuture(null);
         }
@@ -91,14 +91,25 @@ final class FailFastTransport implements TransportInterface
     }
 
     /**
-     * When the breaker last opened, or null while it is closed.
+     * When the breaker last opened, or null while it is closed. One stat: the call runs on every export.
      */
     private function openedAt(): ?int
     {
         // Long-running processes (Octane workers, queue workers, scheduler) would read a stale stat cache.
         clearstatcache(true, $this->marker);
-        $openedAt = is_file($this->marker) ? filemtime($this->marker) : false;
+        $openedAt = @filemtime($this->marker);
 
         return $openedAt === false ? null : $openedAt;
+    }
+
+    /**
+     * A marker from the future (the clock was stepped back after it was written) counts as expired, or
+     * the breaker would stay open until the clock caught up.
+     */
+    private function isCooling(int $openedAt): bool
+    {
+        $age = time() - $openedAt;
+
+        return $age >= 0 && $age < $this->cooldownSeconds;
     }
 }

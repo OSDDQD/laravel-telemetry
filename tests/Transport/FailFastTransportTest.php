@@ -120,6 +120,17 @@ it('lets only one probe through while it waits on the collector', function (): v
         ->and(time() - filemtime($this->marker))->toBeLessThan(30);
 });
 
+it('takes a marker from the future for an expired one, so a clock stepped back cannot hold the breaker open', function (): void {
+    touch($this->marker, time() + 3600);
+    $inner = scriptedTransport(new CompletedFuture(null));
+
+    (new FailFastTransport($inner, $this->marker, 30))->send('a');
+
+    clearstatcache(true, $this->marker);
+    expect($inner->sends)->toBe(1)
+        ->and(file_exists($this->marker))->toBeFalse();
+});
+
 it('builds transports without retries behind the breaker', function (): void {
     $inner = new class implements TransportFactoryInterface
     {
@@ -144,6 +155,12 @@ it('keys the breaker by collector, so traces and logs open it together', functio
     expect(FailFastTransportFactory::markerFor('http://collector-a.example:4318/v1/traces'))
         ->toBe(FailFastTransportFactory::markerFor('http://collector-a.example:4318/v1/logs'))
         ->not->toBe(FailFastTransportFactory::markerFor('http://collector-b.example:4318/v1/logs'));
+});
+
+it('keeps a marker per user, so another user\'s marker in a shared temp directory cannot block it', function (): void {
+    $user = function_exists('posix_geteuid') ? posix_geteuid() : getmyuid();
+
+    expect(basename(FailFastTransportFactory::markerFor('http://collector:4318/v1/traces')))->toContain("-{$user}-");
 });
 
 it('replaces the OTLP http transport of the SDK', function (): void {
