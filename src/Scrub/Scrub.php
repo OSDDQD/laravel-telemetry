@@ -19,13 +19,13 @@ final class Scrub
      * Attributes that are dropped whole, wherever they sit: the query string (the URL keeps its
      * path) and the exception's text with the trace, which repeats the message.
      */
-    private const array DROPPED = ['url.query', 'exception.stacktrace'];
+    private const array DROPPED = ['url.query' => true, 'exception.stacktrace' => true];
 
     /**
      * Cache events (`cache hit`, `cache miss`, `cache set`, `cache forget`) name the key, and a key
      * may hold an identifier of a session or a request. The collector counts them by name only.
      */
-    private const array CACHE_EVENT_DROPPED = ['key', 'tags'];
+    private const array CACHE_EVENT_DROPPED = [...self::DROPPED, 'key' => true, 'tags' => true];
 
     /**
      * An attribute with one of these in its name carries a secret, whatever the value looks like: a log
@@ -44,46 +44,89 @@ final class Scrub
     private const string USERINFO = '~\b([a-z][a-z0-9+.\-]*://)[^\s/?#\'"`]*@~i';
 
     /**
+     * Everything a rule of {@see text()} looks for. A text with none of them, which is most texts, is
+     * left after one scan instead of one per rule.
+     */
+    private const string ANCHORS = '~://|[?#]|, SQL: |Duplicate entry \'|value: \'|key \(|bearer|eyJ~i';
+
+    private const int SECRET_NAMES_REMEMBERED = 2048;
+
+    /**
+     * @var array<string, bool>
+     */
+    private static array $secretNames = [];
+
+    /**
      * A URL without its credentials, query string and fragment.
      */
     public static function url(string $url): string
     {
         $url = (string) preg_replace('/[?#].*$/s', '', $url);
 
-        return (string) preg_replace(self::USERINFO, '$1', $url);
+        return str_contains($url, '@') ? (string) preg_replace(self::USERINFO, '$1', $url) : $url;
     }
 
     /**
      * Free text: an exception message, a log message or a status description.
+     *
+     * A rule runs only when its literal anchor is in the text ({@see ANCHORS}).
      */
     public static function text(string $text): string
     {
-        $text = (string) preg_replace(self::USERINFO, '$1', $text);
+        if (preg_match(self::ANCHORS, $text) !== 1) {
+            return $text;
+        }
 
-        // The query of a URL inside a sentence, up to the next space or quote.
-        $text = (string) preg_replace('~(\bhttps?://[^\s?#\'"`]+)[?#][^\s\'"`]*~i', '$1', $text);
+        $query = str_contains($text, '?') || str_contains($text, '#');
+
+        if (str_contains($text, '://')) {
+            if (str_contains($text, '@')) {
+                $text = (string) preg_replace(self::USERINFO, '$1', $text);
+            }
+
+            // The query of a URL inside a sentence, up to the next space or quote.
+            if ($query) {
+                $text = (string) preg_replace('~(\bhttps?://[^\s?#\'"`]+)[?#][^\s\'"`]*~i', '$1', $text);
+            }
+        }
 
         // The statement of a QueryException with its bindings written into it. Laravel can mask them
         // (`mask_bindings_in_exception_messages` on the connection); this also covers a message built another way.
-        $text = (string) preg_replace('/, SQL: .*\)/s', ')', $text);
+        if (str_contains($text, ', SQL: ')) {
+            $text = (string) preg_replace('/, SQL: .*\)/s', ')', $text);
+        }
 
         // The value of a unique key that was hit.
-        $text = (string) preg_replace("/Duplicate entry '.*?' for key/s", "Duplicate entry '".self::REDACTED."' for key", $text);
+        if (str_contains($text, "Duplicate entry '")) {
+            $text = (string) preg_replace("/Duplicate entry '.*?' for key/s", "Duplicate entry '".self::REDACTED."' for key", $text);
+        }
 
         // The query of a relative URL (`GET /reset?token=…`), after a space, a quote or a bracket.
-        $text = (string) preg_replace('~(^|[\s\'"`(])(/[^\s?#\'"`]*)[?#][^\s\'"`]+~', '$1$2', $text);
+        if ($query && str_contains($text, '/')) {
+            $text = (string) preg_replace('~(^|[\s\'"`(])(/[^\s?#\'"`]*)[?#][^\s\'"`]+~', '$1$2', $text);
+        }
 
         // A value MySQL or MariaDB could not store or cast (`Incorrect datetime value: '…' for column`,
         // `Truncated incorrect DOUBLE value: '…'`). A quoted table or column name has no `value: ` before it.
-        $text = (string) preg_replace("/(\bvalue: )'.*?'(?=\s+for\s|\s*\(|\s*,|\s*$)/s", "\$1'".self::REDACTED."'", $text);
+        if (str_contains($text, "value: '")) {
+            $text = (string) preg_replace("/(\bvalue: )'.*?'(?=\s+for\s|\s*\(|\s*,|\s*$)/s", "\$1'".self::REDACTED."'", $text);
+        }
 
         // The row PostgreSQL quotes for a key (`Key (email)=(john@doe.com) already exists`).
-        $text = (string) preg_replace('/(\bkey \(.*?\)=\().*?(?=\)(?: already exists| is not present| is still referenced| conflicts with|\.?(?:\s|$)))/si', '$1'.self::REDACTED, $text);
+        if (stripos($text, 'key (') !== false) {
+            $text = (string) preg_replace('/(\bkey \(.*?\)=\().*?(?=\)(?: already exists| is not present| is still referenced| conflicts with|\.?(?:\s|$)))/si', '$1'.self::REDACTED, $text);
+        }
 
         // A bearer token and a JWT, wherever they are quoted.
-        $text = (string) preg_replace('~\b(bearer)\s+[a-z0-9\-._\~+/]+=*~i', '$1 '.self::REDACTED, $text);
+        if (stripos($text, 'bearer') !== false) {
+            $text = (string) preg_replace('~\b(bearer)\s+[a-z0-9\-._\~+/]+=*~i', '$1 '.self::REDACTED, $text);
+        }
 
-        return (string) preg_replace('/\beyJ[\w-]+\.[\w-]+\.[\w-]*/', self::REDACTED, $text);
+        if (str_contains($text, 'eyJ')) {
+            $text = (string) preg_replace('/\beyJ[\w-]+\.[\w-]+\.[\w-]*/', self::REDACTED, $text);
+        }
+
+        return $text;
     }
 
     /**
@@ -93,21 +136,18 @@ final class Scrub
     public static function attributes(iterable $attributes, ?string $eventName = null): array
     {
         $clean = [];
-        $dropped = self::DROPPED;
-
-        if ($eventName !== null && str_starts_with($eventName, 'cache ')) {
-            $dropped = [...$dropped, ...self::CACHE_EVENT_DROPPED];
-        }
+        $dropped = $eventName !== null && str_starts_with($eventName, 'cache ') ? self::CACHE_EVENT_DROPPED : self::DROPPED;
 
         foreach ($attributes as $name => $value) {
-            if (in_array($name, $dropped, true)) {
+            if (isset($dropped[$name])) {
                 continue;
             }
 
             $clean[$name] = match (true) {
                 self::isSecret((string) $name, $value) => self::REDACTED,
-                $name === 'url.full' && is_string($value) => self::url($value),
-                default => self::value($value),
+                is_string($value) => $name === 'url.full' ? self::url($value) : self::text($value),
+                is_array($value) => self::value($value),
+                default => $value,
             };
         }
 
@@ -120,11 +160,21 @@ final class Scrub
      */
     private static function isSecret(string $name, mixed $value): bool
     {
-        if (preg_match(self::SECRET_NAME, $name) !== 1) {
-            return false;
+        return (self::$secretNames[$name] ?? self::rememberSecretName($name))
+            && ! ((is_int($value) || is_float($value)) && str_ends_with(strtolower($name), 'tokens'));
+    }
+
+    /**
+     * The name half of the decision, once per name: a process sees the same few hundred attribute names
+     * again and again. The memo is bounded for a worker that meets names without end (dynamic log keys).
+     */
+    private static function rememberSecretName(string $name): bool
+    {
+        if (count(self::$secretNames) >= self::SECRET_NAMES_REMEMBERED) {
+            self::$secretNames = [];
         }
 
-        return ! ((is_int($value) || is_float($value)) && str_ends_with(strtolower($name), 'tokens'));
+        return self::$secretNames[$name] = preg_match(self::SECRET_NAME, $name) === 1;
     }
 
     /**

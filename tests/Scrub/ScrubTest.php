@@ -62,6 +62,12 @@ it('hides a credential or a quoted value in free text', function (string $text, 
         'DETAIL:  Key (user_id, wallet)=(42, w-(1)) is not present in table "users".',
         'DETAIL:  Key (user_id, wallet)=(<redacted>) is not present in table "users".',
     ],
+    'a PostgreSQL exclusion, both rows' => [
+        'Key (period)=([2020,2021)) conflicts with existing key (period)=([2020,2022)).',
+        'Key (period)=(<redacted>) conflicts with existing key (period)=(<redacted>).',
+    ],
+    'an upper-case scheme' => ['call to HTTPS://user:pw@C.EXAMPLE/w?token=x failed', 'call to HTTPS://C.EXAMPLE/w failed'],
+    'an upper-case bearer after a tab' => ["Authorization:\tBEARER abc", "Authorization:\tBEARER <redacted>"],
 ]);
 
 it('keeps the names of tables, columns and paths in free text', function (string $text) {
@@ -123,6 +129,13 @@ it('keeps an attribute whose name only contains a secret word inside another wor
 })->with([
     'messaging.destination.name', 'game', 'design', 'task.assigned', 'ping', 'order.shipping', 'author', 'pinned', 'signal',
 ]);
+
+it('decides a name again for every value: a count of tokens stays, a string under the same name does not', function () {
+    expect(Scrub::attributes(['max_tokens' => 100]))->toBe(['max_tokens' => 100])
+        ->and(Scrub::attributes(['max_tokens' => 'abc']))->toBe(['max_tokens' => '<redacted>'])
+        ->and(Scrub::attributes(['max_tokens' => 100, 'game' => 'crash']))->toBe(['max_tokens' => 100, 'game' => 'crash'])
+        ->and(Scrub::attributes(['game' => ['password' => 'x']]))->toBe(['game' => ['password' => '<redacted>']]);
+});
 
 it('keeps a count of tokens, and masks a token that is a number', function () {
     expect(Scrub::attributes([
