@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace Osddqd\LaravelTelemetry\Scrub;
 
 use OpenTelemetry\API\Trace\SpanKind;
+use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
 use OpenTelemetry\SDK\Common\Future\CompletedFuture;
 use OpenTelemetry\SDK\Common\Future\FutureInterface;
@@ -24,10 +25,16 @@ use Osddqd\LaravelTelemetry\Support\Env;
  * - `receive <queue>` is a worker's poll of an empty queue, one every `block_for` seconds around the
  *   clock; the job itself is the `process <queue>` span. Dropping them here also saves the export
  *   (a flush with nothing to send makes no request).
+ * - The requests to the routes in `TELEMETRY_IGNORED_ROUTES` (health checks: `/up,/ready`, a trailing
+ *   `*` matches a prefix): a server span with a matching `http.route` goes with every span of its
+ *   trace in the same batch, unless the request failed (status ERROR or a 5xx). Best effort: the
+ *   batch is one request under Octane and PHP-FPM, but a span of the trace in another batch is sent.
  */
 final class ScrubbingSpanExporter implements SpanExporterInterface
 {
     public const string LONG_RUNNING_COMMANDS_ENV = 'TELEMETRY_LONG_RUNNING_COMMANDS';
+
+    public const string IGNORED_ROUTES_ENV = 'TELEMETRY_IGNORED_ROUTES';
 
     /**
      * @var list<string>
@@ -37,14 +44,23 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
     private readonly string $longRunningCommands;
 
     /**
-     * @param  list<string>|null  $longRunningCommands  artisan names; null reads them from the env
+     * Null when no route is ignored.
      */
-    public function __construct(private readonly SpanExporterInterface $inner, ?array $longRunningCommands = null)
+    private readonly ?string $ignoredRoutes;
+
+    /**
+     * @param  list<string>|null  $longRunningCommands  artisan names; null reads them from the env
+     * @param  list<string>|null  $ignoredRoutes  route URIs, leading slash optional; null reads them from the env
+     */
+    public function __construct(private readonly SpanExporterInterface $inner, ?array $longRunningCommands = null, ?array $ignoredRoutes = null)
     {
-        $this->longRunningCommands = self::pattern([
+        $this->longRunningCommands = '/^Command '.self::alternatives([
             ...self::LONG_RUNNING_COMMANDS,
             ...($longRunningCommands ?? Env::list(self::LONG_RUNNING_COMMANDS_ENV)),
-        ]);
+        ]).'$/';
+
+        $routes = array_map(static fn (string $route): string => ltrim($route, '/'), $ignoredRoutes ?? Env::list(self::IGNORED_ROUTES_ENV));
+        $this->ignoredRoutes = $routes === [] ? null : '/^'.self::alternatives($routes).'$/';
     }
 
     /**
@@ -53,10 +69,12 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
      */
     public function export(iterable $batch, ?CancellationInterface $cancellation = null): FutureInterface
     {
+        $batch = is_array($batch) ? $batch : iterator_to_array($batch, false);
+        $ignoredTraces = $this->ignoredTraces($batch);
         $kept = [];
 
         foreach ($batch as $span) {
-            if (! $this->isNoise($span)) {
+            if (! isset($ignoredTraces[$span->getTraceId()]) && ! $this->isNoise($span)) {
                 $kept[] = new ScrubbedSpanData($span);
             }
         }
@@ -87,17 +105,53 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
     }
 
     /**
-     * @param  list<string>  $commands
+     * The trace ids of the requests to an ignored route that did not fail.
+     *
+     * @param  array<SpanDataInterface>  $batch
+     * @return array<string, true>
      */
-    private static function pattern(array $commands): string
+    private function ignoredTraces(array $batch): array
+    {
+        if ($this->ignoredRoutes === null) {
+            return [];
+        }
+
+        $traces = [];
+
+        foreach ($batch as $span) {
+            if ($span->getKind() !== SpanKind::KIND_SERVER) {
+                continue;
+            }
+
+            $attributes = $span->getAttributes();
+            $route = $attributes->get('http.route');
+            $status = $attributes->get('http.response.status_code');
+
+            if (is_string($route)
+                && preg_match($this->ignoredRoutes, ltrim($route, '/')) === 1
+                && $span->getStatus()->getCode() !== StatusCode::STATUS_ERROR
+                && ! (is_int($status) && $status >= 500)) {
+                $traces[$span->getTraceId()] = true;
+            }
+        }
+
+        return $traces;
+    }
+
+    /**
+     * A regex group of names, where a trailing `*` matches a prefix.
+     *
+     * @param  list<string>  $names
+     */
+    private static function alternatives(array $names): string
     {
         $alternatives = array_map(
-            static fn (string $command): string => str_ends_with($command, '*')
-                ? preg_quote(substr($command, 0, -1), '/').'.+'
-                : preg_quote($command, '/'),
-            array_values(array_unique($commands)),
+            static fn (string $name): string => str_ends_with($name, '*')
+                ? preg_quote(substr($name, 0, -1), '/').'.+'
+                : preg_quote($name, '/'),
+            array_values(array_unique($names)),
         );
 
-        return '/^Command ('.implode('|', $alternatives).')$/';
+        return '('.implode('|', $alternatives).')';
     }
 }

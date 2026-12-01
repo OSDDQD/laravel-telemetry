@@ -2,10 +2,12 @@
 
 declare(strict_types=1);
 
+use OpenTelemetry\API\Common\Time\Clock;
 use OpenTelemetry\API\Logs\LogRecord;
 use OpenTelemetry\API\Trace\SpanBuilderInterface;
 use OpenTelemetry\API\Trace\SpanKind;
 use OpenTelemetry\API\Trace\StatusCode;
+use OpenTelemetry\API\Trace\TracerInterface;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\SDK\Common\Attribute\Attributes;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
@@ -18,6 +20,7 @@ use OpenTelemetry\SDK\Logs\Processor\SimpleLogRecordProcessor;
 use OpenTelemetry\SDK\Logs\ReadableLogRecord;
 use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter as InMemorySpanExporter;
 use OpenTelemetry\SDK\Trace\SpanLimitsBuilder;
+use OpenTelemetry\SDK\Trace\SpanProcessor\BatchSpanProcessor;
 use OpenTelemetry\SDK\Trace\SpanProcessor\SimpleSpanProcessor;
 use OpenTelemetry\SDK\Trace\TracerProvider;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbedLogRecord;
@@ -274,4 +277,90 @@ it('answers every getter of the SDK log record itself, so a new one cannot read 
 
     expect($getters)->not->toBeEmpty()
         ->and($inherited->values()->all())->toBe([]);
+});
+
+/**
+ * A tracer whose spans reach the scrubbing exporter in one batch, on flush, as a request's spans do.
+ *
+ * @param  list<string>|null  $ignoredRoutes
+ * @return array{0: TracerProvider, 1: InMemorySpanExporter}
+ */
+function batchingTracer(?array $ignoredRoutes): array
+{
+    $memory = new InMemorySpanExporter;
+
+    return [new TracerProvider(new BatchSpanProcessor(new ScrubbingSpanExporter($memory, [], $ignoredRoutes), Clock::getDefault())), $memory];
+}
+
+/**
+ * A request: its server span with the route and the status, and one query inside it.
+ */
+function serve(TracerInterface $tracer, string $route, int $status = 200, bool $error = false): void
+{
+    $server = $tracer->spanBuilder("GET {$route}")->setSpanKind(SpanKind::KIND_SERVER)
+        ->setAttribute('http.route', $route)
+        ->setAttribute('http.response.status_code', $status)
+        ->startSpan();
+    $tracer->spanBuilder("sql for {$route}")->setSpanKind(SpanKind::KIND_CLIENT)
+        ->setParent($server->storeInContext(Context::getRoot()))
+        ->startSpan()->end();
+
+    if ($error) {
+        $server->setStatus(StatusCode::STATUS_ERROR, 'boom');
+    }
+
+    $server->end();
+}
+
+it('does not send the trace of a request to an ignored route, its children included', function (string $route) {
+    [$provider, $memory] = batchingTracer(['/up', 'health/*']);
+    $tracer = $provider->getTracer('test');
+
+    serve($tracer, $route);
+    serve($tracer, 'orders');
+    $provider->forceFlush();
+
+    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['sql for orders', 'GET orders']);
+})->with(['up', '/up', 'health/db']);
+
+it('sends the trace of an ignored route that failed', function (int $status, bool $error) {
+    [$provider, $memory] = batchingTracer(['up']);
+
+    serve($provider->getTracer('test'), 'up', $status, $error);
+    $provider->forceFlush();
+
+    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['sql for up', 'GET up']);
+})->with([
+    'a 5xx' => [503, false],
+    'an error status' => [200, true],
+]);
+
+it('sends a route that only shares a prefix with an ignored one, and other kinds of span on it', function () {
+    [$provider, $memory] = batchingTracer(['up', 'health/*']);
+    $tracer = $provider->getTracer('test');
+
+    serve($tracer, 'upload');
+    serve($tracer, 'health');
+    $tracer->spanBuilder('GET up')->setSpanKind(SpanKind::KIND_CLIENT)->setAttribute('http.route', 'up')->startSpan()->end();
+    $provider->forceFlush();
+
+    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))
+        ->toBe(['sql for upload', 'GET upload', 'sql for health', 'GET health', 'GET up']);
+});
+
+it('reads the ignored routes from the env', function () {
+    putenv('TELEMETRY_IGNORED_ROUTES= /up , /ready ');
+
+    try {
+        [$provider, $memory] = batchingTracer(null);
+    } finally {
+        putenv('TELEMETRY_IGNORED_ROUTES');
+    }
+
+    $tracer = $provider->getTracer('test');
+    serve($tracer, 'ready');
+    serve($tracer, 'orders');
+    $provider->forceFlush();
+
+    expect(array_map(fn ($sent) => $sent->getName(), $memory->getSpans()))->toBe(['sql for orders', 'GET orders']);
 });
