@@ -120,6 +120,24 @@ it('lets only one probe through while it waits on the collector', function (): v
         ->and(time() - filemtime($this->marker))->toBeLessThan(30);
 });
 
+it('drops the send while another caller holds the claim on the probe', function (): void {
+    touch($this->marker, time() - 31);
+    $inner = scriptedTransport(new CompletedFuture(null));
+    // Another thread or process that saw the cooldown end at the same moment, between its lock and its touch.
+    $claim = fopen($this->marker, 'r');
+    flock($claim, LOCK_EX);
+
+    try {
+        (new FailFastTransport($inner, $this->marker, 30))->send('a');
+    } finally {
+        flock($claim, LOCK_UN);
+        fclose($claim);
+    }
+
+    expect($inner->sends)->toBe(0)
+        ->and(file_exists($this->marker))->toBeTrue();
+});
+
 it('takes a marker from the future for an expired one, so a clock stepped back cannot hold the breaker open', function (): void {
     touch($this->marker, time() + 3600);
     $inner = scriptedTransport(new CompletedFuture(null));

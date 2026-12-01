@@ -13,9 +13,13 @@ use Throwable;
 /**
  * Circuit breaker around an OTLP transport: after a failed export, every export
  * in the next `$cooldownSeconds` is dropped without touching the network. Once the
- * cooldown is over, one export probes the collector (half-open): it restarts the
- * cooldown before it sends, so other processes keep dropping meanwhile, and removes
- * the marker when the collector answers.
+ * cooldown is over, one export probes the collector (half-open). It claims the probe
+ * under an exclusive, non-blocking lock on the marker and restarts the cooldown
+ * before it sends, so the callers that saw the cooldown end at the same moment drop
+ * (they fail to take the lock, or find the marker fresh once they hold it), and so
+ * does everyone else while the probe waits on the network. It removes the marker
+ * when the collector answers. A marker that cannot be opened for the lock (its
+ * permissions changed under the process) gets the probe claimed without it.
  *
  * Any failed export opens the breaker, not only a dead collector: a timeout, a 5xx,
  * and also a 4xx such as 400 or 413 for one malformed or oversized batch. One poison
@@ -54,20 +58,22 @@ final class FailFastTransport implements TransportInterface
     public function send(string $payload, ?CancellationInterface $cancellation = null): FutureInterface
     {
         $openedAt = $this->openedAt();
-
-        if ($openedAt !== null && $this->isCooling($openedAt)) {
-            // A dropped batch reports success: the exporter would log every drop otherwise.
-            return new CompletedFuture(null);
-        }
+        $probe = false;
 
         if ($openedAt !== null) {
-            // Half-open: claim the probe before the network call, which may take the full timeout.
-            @touch($this->marker);
+            $claim = $this->isCooling($openedAt) ? false : $this->claimProbe();
+
+            if ($claim === false) {
+                // A dropped batch reports success: the exporter would log every drop otherwise.
+                return new CompletedFuture(null);
+            }
+
+            $probe = $claim === true;
         }
 
         return $this->inner->send($payload, $cancellation)
-            ->map(function (?string $response) use ($openedAt): ?string {
-                if ($openedAt !== null) {
+            ->map(function (?string $response) use ($probe): ?string {
+                if ($probe) {
                     @unlink($this->marker);
                 }
 
@@ -100,6 +106,55 @@ final class FailFastTransport implements TransportInterface
         $openedAt = @filemtime($this->marker);
 
         return $openedAt === false ? null : $openedAt;
+    }
+
+    /**
+     * Half-open: claims the probe before the network call, which may take the full timeout. True when
+     * this call is the probe, false when another caller has it, null when the breaker closed meanwhile
+     * (a probe that just succeeded removed the marker).
+     */
+    private function claimProbe(): ?bool
+    {
+        $handle = @fopen($this->marker, 'r');
+
+        if ($handle === false) {
+            clearstatcache(true, $this->marker);
+
+            if (! file_exists($this->marker)) {
+                return null;
+            }
+
+            @touch($this->marker);
+
+            return true;
+        }
+
+        try {
+            if (! flock($handle, LOCK_EX | LOCK_NB)) {
+                return false;
+            }
+
+            try {
+                // Another caller may have claimed between this one's first look and its lock.
+                $openedAt = $this->openedAt();
+
+                if ($openedAt === null) {
+                    return null;
+                }
+
+                if ($this->isCooling($openedAt)) {
+                    return false;
+                }
+
+                @touch($this->marker);
+
+                return true;
+            } finally {
+                flock($handle, LOCK_UN);
+            }
+        } finally {
+            fclose($handle);
+        }
     }
 
     /**
