@@ -24,7 +24,7 @@ The package is not on Packagist:
     { "type": "vcs", "url": "https://github.com/OSDDQD/laravel-telemetry.git" }
 ],
 "require": {
-    "osddqd/laravel-telemetry": "^0.1"
+    "osddqd/laravel-telemetry": "^0.2"
 }
 ```
 
@@ -77,6 +77,17 @@ Settings of the SDK, auto-laravel and PHP that this package assumes but doesn't 
 | `OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN` | `true` | Without it auto-laravel's log watcher sends a log's whole context as one nested `context` attribute. The scrubbing reaches nested values too, so it doesn't depend on the flag, but flat keys are easier to query. 0.1.0 dropped that nested attribute on export; from 0.1.1 it is sent, scrubbed, with the SDK's dropped-attribute counts intact. |
 | `OTEL_RESOURCE_ATTRIBUTES` | `service.version=<release id>` | When the deploy has a release id to pass: traces and errors then name the release. |
 | php.ini `zend.exception_ignore_args` | `On` | Keeps argument values (passwords, tokens, models) out of every exception's trace. Check the runtime value with `php -i`: images differ. |
+
+## Upgrading from 0.1 to 0.2
+
+Require `"^0.2"`. Nothing has to be configured; these change on their own:
+
+- Queue workers send what each job recorded before the next one (`Queue\FlushTelemetry`), so worker containers can take the recommended `OTEL_BSP_SCHEDULE_DELAY` and `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` too.
+- A path segment that holds a secret-named route parameter reads `<redacted>` in `url.path` and `url.full`, and a Redis `EVAL` or `EVALSHA` keeps only its operation as `db.query.text`. Queries and dashboards that match those values see the new ones.
+- Sentry events carry a `span_id` tag next to `trace_id`, and the span gets the event id (`sentry.event_id`). `ScrubSentryEvent` also drops the local variables of stack frames and scrubs message parameters, extra data and contexts.
+- `php artisan telemetry:doctor` is new: run it in the app's container after the upgrade.
+
+Opt in where it fits: `TELEMETRY_SECRET_NAMES` for the app's own secret attribute names, `TELEMETRY_IGNORED_ROUTES` for health checks, `TELEMETRY_PROPAGATE_HOSTS` for the app's own services called through `Http::`.
 
 ## Development
 
