@@ -1,0 +1,140 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Osddqd\LaravelTelemetry\Scrub;
+
+use OpenTelemetry\API\Trace\SpanContextInterface;
+use OpenTelemetry\API\Trace\StatusCode;
+use OpenTelemetry\SDK\Common\Attribute\Attributes;
+use OpenTelemetry\SDK\Common\Attribute\AttributesInterface;
+use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScopeInterface;
+use OpenTelemetry\SDK\Resource\ResourceInfo;
+use OpenTelemetry\SDK\Trace\Event;
+use OpenTelemetry\SDK\Trace\SpanDataInterface;
+use OpenTelemetry\SDK\Trace\StatusData;
+use OpenTelemetry\SDK\Trace\StatusDataInterface;
+
+/**
+ * A finished span as the exporter sees it, with {@see Scrub} applied to its name, status, attributes
+ * and events. A span cannot be edited once it ended, so the exporter gets this view of it.
+ */
+final readonly class ScrubbedSpanData implements SpanDataInterface
+{
+    public function __construct(private SpanDataInterface $span) {}
+
+    public function getName(): string
+    {
+        return Scrub::text($this->span->getName());
+    }
+
+    public function getKind(): int
+    {
+        return $this->span->getKind();
+    }
+
+    public function getContext(): SpanContextInterface
+    {
+        return $this->span->getContext();
+    }
+
+    public function getParentContext(): SpanContextInterface
+    {
+        return $this->span->getParentContext();
+    }
+
+    public function getTraceId(): string
+    {
+        return $this->span->getTraceId();
+    }
+
+    public function getSpanId(): string
+    {
+        return $this->span->getSpanId();
+    }
+
+    public function getParentSpanId(): string
+    {
+        return $this->span->getParentSpanId();
+    }
+
+    public function getStatus(): StatusDataInterface
+    {
+        $status = $this->span->getStatus();
+
+        if ($status->getCode() !== StatusCode::STATUS_ERROR || $status->getDescription() === '') {
+            return $status;
+        }
+
+        return StatusData::create($status->getCode(), Scrub::text($status->getDescription()));
+    }
+
+    public function getStartEpochNanos(): int
+    {
+        return $this->span->getStartEpochNanos();
+    }
+
+    /**
+     * @return AttributesInterface<string, bool|int|float|string|array<mixed>|null>
+     */
+    public function getAttributes(): AttributesInterface
+    {
+        return self::scrubbed($this->span->getAttributes());
+    }
+
+    public function getEvents(): array
+    {
+        return array_map(
+            static fn ($event): Event => new Event(
+                $event->getName(),
+                $event->getEpochNanos(),
+                self::scrubbed($event->getAttributes(), $event->getName()),
+            ),
+            $this->span->getEvents(),
+        );
+    }
+
+    public function getLinks(): array
+    {
+        return $this->span->getLinks();
+    }
+
+    public function getEndEpochNanos(): int
+    {
+        return $this->span->getEndEpochNanos();
+    }
+
+    public function hasEnded(): bool
+    {
+        return $this->span->hasEnded();
+    }
+
+    public function getInstrumentationScope(): InstrumentationScopeInterface
+    {
+        return $this->span->getInstrumentationScope();
+    }
+
+    public function getResource(): ResourceInfo
+    {
+        return $this->span->getResource();
+    }
+
+    public function getTotalDroppedEvents(): int
+    {
+        return $this->span->getTotalDroppedEvents();
+    }
+
+    public function getTotalDroppedLinks(): int
+    {
+        return $this->span->getTotalDroppedLinks();
+    }
+
+    /**
+     * @param  AttributesInterface<string, mixed>  $attributes
+     * @return AttributesInterface<string, mixed>
+     */
+    private static function scrubbed(AttributesInterface $attributes, ?string $eventName = null): AttributesInterface
+    {
+        return Attributes::create(Scrub::attributes($attributes->toArray(), $eventName));
+    }
+}

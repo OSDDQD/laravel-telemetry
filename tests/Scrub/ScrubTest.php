@@ -1,0 +1,89 @@
+<?php
+
+declare(strict_types=1);
+
+use Osddqd\LaravelTelemetry\Scrub\Scrub;
+
+it('keeps the path of a URL and drops its query and fragment', function (string $url, string $clean) {
+    expect(Scrub::url($url))->toBe($clean);
+})->with([
+    'launch token' => ['https://games.example/crash?t=0123456789abcdef', 'https://games.example/crash'],
+    'fragment' => ['https://games.example/crash#frag', 'https://games.example/crash'],
+    'both' => ['https://casino.example/wallet/v1/bet?a=1&b=2#x', 'https://casino.example/wallet/v1/bet'],
+    'nothing to drop' => ['https://games.example/check/r1', 'https://games.example/check/r1'],
+]);
+
+it('drops the query of a URL inside a sentence and nothing around it', function () {
+    expect(Scrub::text('Wallet call to https://casino.example/wallet/v1/bet?token=abc&k=v failed, see "https://x.example/p?q=1" too'))
+        ->toBe('Wallet call to https://casino.example/wallet/v1/bet failed, see "https://x.example/p" too');
+});
+
+it('drops the statement of a query error, which carries its bindings', function () {
+    $message = "SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded (Connection: mariadb, Host: db, Port: 3306, Database: gs, SQL: update `game_sessions` set `session_token` = 'secret-token' where `id` = 7)";
+
+    expect(Scrub::text($message))
+        ->toBe('SQLSTATE[HY000]: General error: 1205 Lock wait timeout exceeded (Connection: mariadb, Host: db, Port: 3306, Database: gs)')
+        ->not->toContain('secret-token');
+});
+
+it('hides the value of a unique key that was hit', function () {
+    expect(Scrub::text("SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry 'tok-123' for key 'game_sessions_token_unique'"))
+        ->toBe("SQLSTATE[23000]: Integrity constraint violation: 1062 Duplicate entry '<redacted>' for key 'game_sessions_token_unique'");
+});
+
+it('leaves an ordinary message as it is', function () {
+    expect(Scrub::text('Session balance memory unavailable'))->toBe('Session balance memory unavailable');
+});
+
+it('cleans attributes: no query, no trace, scrubbed URL and text', function () {
+    $clean = Scrub::attributes([
+        'url.query' => 't=secret',
+        'url.full' => 'https://games.example/crash?t=secret',
+        'url.path' => '/crash',
+        'exception.type' => 'RuntimeException',
+        'exception.message' => 'call to https://c.example/w?token=x failed',
+        'exception.stacktrace' => "RuntimeException: call to https://c.example/w?token=x failed\n#0 /app/x.php",
+        'http.response.status_code' => 500,
+        'list' => ['https://c.example/w?token=x', 7],
+    ]);
+
+    expect($clean)->toBe([
+        'url.full' => 'https://games.example/crash',
+        'url.path' => '/crash',
+        'exception.type' => 'RuntimeException',
+        'exception.message' => 'call to https://c.example/w failed',
+        'http.response.status_code' => 500,
+        'list' => ['https://c.example/w', 7],
+    ]);
+});
+
+it('drops the key and tags of a cache event, and only of a cache event', function () {
+    $attributes = ['key' => 'game-session-balance:7', 'tags' => '[]', 'expires_in_seconds' => 60];
+
+    expect(Scrub::attributes($attributes, 'cache set'))->toBe(['expires_in_seconds' => 60])
+        ->and(Scrub::attributes($attributes, 'cache hit'))->toBe(['expires_in_seconds' => 60])
+        ->and(Scrub::attributes($attributes, 'exception'))->toBe($attributes)
+        ->and(Scrub::attributes($attributes))->toBe($attributes);
+});
+
+it('masks the value of an attribute named like a secret, whatever the value', function () {
+    $clean = Scrub::attributes([
+        'session_token' => 'SECRET-TOK',
+        'wallet.signature' => 'abc',
+        'user.password' => 'hunter2',
+        'Authorization' => 'Bearer x',
+        'api-key' => 'k',
+        'messaging.destination.name' => 'priority',
+        'game' => 'crash',
+    ]);
+
+    expect($clean)->toBe([
+        'session_token' => '<redacted>',
+        'wallet.signature' => '<redacted>',
+        'user.password' => '<redacted>',
+        'Authorization' => '<redacted>',
+        'api-key' => '<redacted>',
+        'messaging.destination.name' => 'priority',
+        'game' => 'crash',
+    ]);
+});

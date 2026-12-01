@@ -1,0 +1,71 @@
+# laravel-telemetry
+
+Production hardening for Laravel apps that export OpenTelemetry through
+[`open-telemetry/opentelemetry-auto-laravel`](https://github.com/opentelemetry-php/contrib-auto-laravel)
+and the SDK's autoloader. It doesn't instrument anything itself. It changes how the SDK exports what the instrumentation records, and what reaches the collector and Sentry.
+
+| Piece | What it does | How it's switched on |
+|---|---|---|
+| `FailFastTransportRegistrar` | OTLP/HTTP without retries, behind a breaker: after a failed export every export is dropped for `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` seconds (default 30, `0` disables it), and one probe at a time tries again. All processes of a container share the state through a file in the temp directory. | `extra.spi` in the app's composer.json |
+| `ScrubbingExportersRegistrar` | Wraps the `otlp` span and log exporters. It strips query strings, stack traces, SQL statements, duplicate-key values, cache keys and secret-named attributes. It drops the lifetime spans of long-running commands and empty-queue `receive` polls, and it drops PHP deprecation notices from logs. | `extra.spi` in the app's composer.json |
+| `TelemetryServiceProvider` / `FlushTelemetry` | Under Octane, sends each request's spans and logs on `OperationReleased`, once the client is gone, and clears any scope a crashed request left open. | Laravel package discovery (no-op without Octane) |
+| `Sentry\AttachTraceId` | Sentry `before_send`: tags the event with the current `trace_id` and drops the request's query string. | `config/sentry.php` |
+| `Sentry\ScrubSentryEvent` | Does the same as `AttachTraceId`, plus drops headers, cookies and body and scrubs exception and breadcrumb texts. | `config/sentry.php` |
+
+## Install
+
+The package is not on Packagist:
+
+```json
+"repositories": [
+    { "type": "vcs", "url": "https://github.com/OSDDQD/laravel-telemetry.git" }
+],
+"require": {
+    "osddqd/laravel-telemetry": "^0.1"
+}
+```
+
+Opt in to the registrars. The SDK runs them from composer's autoloader, before Laravel boots, through the
+[`tbachert/spi`](https://github.com/Nevay/spi) plugin:
+
+```json
+"extra": {
+    "spi": {
+        "OpenTelemetry\\SDK\\RegistrarInterface": [
+            "Osddqd\\LaravelTelemetry\\Registrar\\FailFastTransportRegistrar",
+            "Osddqd\\LaravelTelemetry\\Registrar\\ScrubbingExportersRegistrar"
+        ]
+    }
+},
+"config": {
+    "allow-plugins": { "tbachert/spi": true }
+}
+```
+
+Sentry hooks, in `config/sentry.php` (array callables survive `config:cache`):
+
+```php
+'before_send' => [\Osddqd\LaravelTelemetry\Sentry\ScrubSentryEvent::class, 'handle'],
+'before_breadcrumb' => [\Osddqd\LaravelTelemetry\Sentry\ScrubSentryEvent::class, 'breadcrumb'],
+```
+
+## Environment
+
+| Variable | Default | Meaning |
+|---|---|---|
+| `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` | `30` | Seconds to drop exports after a failed one; `0` turns the breaker off. |
+| `TELEMETRY_LONG_RUNNING_COMMANDS` | empty | The app's own daemons, as comma-separated artisan names (`orders:daemon,feeds:*`). Their `Command …` spans aren't sent. `octane:*`, `horizon[:*]`, `queue:work`, `queue:listen` and `schedule:work` are always dropped. |
+
+Keep `OTEL_EXPORTER_OTLP_TIMEOUT` short (for example `500`) when the collector is close. With the breaker, a dead collector then costs one wait per cooldown, not one per request.
+
+## Development
+
+There's no PHP on the host? Run it in a container:
+
+```sh
+docker run --rm --entrypoint '' -v $PWD:/app -w /app base/php8.5 composer install
+docker run --rm --entrypoint '' -v $PWD:/app -w /app base/php8.5 vendor/bin/pest
+docker run --rm --entrypoint '' -v $PWD:/app -w /app base/php8.5 vendor/bin/pint --test
+```
+
+Releases are git tags (`v0.1.0`); consumers pin `^0.x`.

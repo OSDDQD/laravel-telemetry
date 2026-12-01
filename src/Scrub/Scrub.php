@@ -1,0 +1,90 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Osddqd\LaravelTelemetry\Scrub;
+
+/**
+ * What the app never lets into a span, a log record or a Sentry event, whatever the collector
+ * does later. The sources are the instrumentation's own: the server span carries the request's
+ * query string (one-time tokens, signed-URL signatures), an outgoing call carries its full URL
+ * (a partner's base URL can be a secret of its own), a cache event carries the key, and an
+ * exception carries its message and its trace (a duplicate-key error quotes the value).
+ */
+final class Scrub
+{
+    public const string REDACTED = '<redacted>';
+
+    /**
+     * Attributes that are dropped whole, wherever they sit: the query string (the URL keeps its
+     * path) and the exception's text with the trace, which repeats the message.
+     */
+    private const array DROPPED = ['url.query', 'exception.stacktrace'];
+
+    /**
+     * Cache events (`cache hit`, `cache miss`, `cache set`, `cache forget`) name the key, and a key
+     * may hold an identifier of a session or a request. The collector counts them by name only.
+     */
+    private const array CACHE_EVENT_DROPPED = ['key', 'tags'];
+
+    /**
+     * An attribute with one of these in its name carries a secret, whatever the value looks like: a log
+     * context of `session_token`, a flattened `wallet.signature`. The collector masks the same keys;
+     * this does not wait for it.
+     */
+    private const string SECRET_NAME = '/password|passwd|secret|token|api[_-]?key|authorization|cookie|signature|bearer/i';
+
+    /**
+     * A URL without its query string and fragment.
+     */
+    public static function url(string $url): string
+    {
+        return (string) preg_replace('/[?#].*$/s', '', $url);
+    }
+
+    /**
+     * Free text: an exception message, a log message or a status description.
+     */
+    public static function text(string $text): string
+    {
+        // The query of a URL inside a sentence, up to the next space or quote.
+        $text = (string) preg_replace('~(\bhttps?://[^\s?#\'"`]+)[?#][^\s\'"`]*~i', '$1', $text);
+
+        // The statement of a QueryException with its bindings written into it. Laravel can mask them
+        // (`mask_bindings_in_exception_messages` on the connection); this also covers a message built another way.
+        $text = (string) preg_replace('/, SQL: .*\)/s', ')', $text);
+
+        // The value of a unique key that was hit.
+        return (string) preg_replace("/Duplicate entry '.*?' for key/s", "Duplicate entry '".self::REDACTED."' for key", $text);
+    }
+
+    /**
+     * @param  iterable<string, mixed>  $attributes
+     * @return array<string, mixed>
+     */
+    public static function attributes(iterable $attributes, ?string $eventName = null): array
+    {
+        $clean = [];
+        $dropped = self::DROPPED;
+
+        if ($eventName !== null && str_starts_with($eventName, 'cache ')) {
+            $dropped = [...$dropped, ...self::CACHE_EVENT_DROPPED];
+        }
+
+        foreach ($attributes as $name => $value) {
+            if (in_array($name, $dropped, true)) {
+                continue;
+            }
+
+            $clean[$name] = match (true) {
+                preg_match(self::SECRET_NAME, $name) === 1 => self::REDACTED,
+                $name === 'url.full' && is_string($value) => self::url($value),
+                is_string($value) => self::text($value),
+                is_array($value) => array_map(static fn (mixed $item): mixed => is_string($item) ? self::text($item) : $item, $value),
+                default => $value,
+            };
+        }
+
+        return $clean;
+    }
+}
