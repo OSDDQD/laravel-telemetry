@@ -30,9 +30,12 @@ final class Scrub
     /**
      * An attribute with one of these in its name carries a secret, whatever the value looks like: a log
      * context of `session_token`, a flattened `wallet.signature`. The collector masks the same keys;
-     * this does not wait for it.
+     * this does not wait for it. The short words count only as a whole part of the name (`user.pin`,
+     * `otp_code`), not inside another word (`ping`, `design`, `author`).
      */
-    private const string SECRET_NAME = '/password|passwd|secret|token|api[_-]?key|authorization|cookie|signature|bearer/i';
+    private const string SECRET_NAME = '/password|passwd|secret|token|api[_-]?key|authorization|cookie|signature|bearer'
+        .'|private[_-]?key|access[_-]?key|passphrase|credential|session[._-]?id|mnemonic|cvv|card[_-]?(?:number|no)'
+        .'|(?:^|[._-])(?:otp|pin|sign|auth)(?:$|[._-])/i';
 
     /**
      * The user and password of a URL of any scheme (`redis://default:pass@redis:6379`), which a connection
@@ -87,13 +90,26 @@ final class Scrub
             }
 
             $clean[$name] = match (true) {
-                preg_match(self::SECRET_NAME, (string) $name) === 1 => self::REDACTED,
+                self::isSecret((string) $name, $value) => self::REDACTED,
                 $name === 'url.full' && is_string($value) => self::url($value),
                 default => self::value($value),
             };
         }
 
         return $clean;
+    }
+
+    /**
+     * Whether the value under this name is a secret. A number under a plural `tokens` counts them
+     * (`gen_ai.usage.input_tokens`, `max_tokens`), so it stays; a `token` that is a number does not.
+     */
+    private static function isSecret(string $name, mixed $value): bool
+    {
+        if (preg_match(self::SECRET_NAME, $name) !== 1) {
+            return false;
+        }
+
+        return ! ((is_int($value) || is_float($value)) && str_ends_with(strtolower($name), 'tokens'));
     }
 
     /**
@@ -113,7 +129,7 @@ final class Scrub
         $clean = [];
 
         foreach ($value as $key => $item) {
-            $clean[$key] = is_string($key) && preg_match(self::SECRET_NAME, $key) === 1 ? self::REDACTED : self::value($item);
+            $clean[$key] = is_string($key) && self::isSecret($key, $item) ? self::REDACTED : self::value($item);
         }
 
         return $clean;

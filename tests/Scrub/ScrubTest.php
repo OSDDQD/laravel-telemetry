@@ -74,25 +74,34 @@ it('drops the key and tags of a cache event, and only of a cache event', functio
         ->and(Scrub::attributes($attributes))->toBe($attributes);
 });
 
-it('masks the value of an attribute named like a secret, whatever the value', function () {
-    $clean = Scrub::attributes([
-        'session_token' => 'SECRET-TOK',
-        'wallet.signature' => 'abc',
-        'user.password' => 'hunter2',
-        'Authorization' => 'Bearer x',
-        'api-key' => 'k',
-        'messaging.destination.name' => 'priority',
-        'game' => 'crash',
-    ]);
+it('masks the value of an attribute named like a secret, whatever the value', function (string $name) {
+    expect(Scrub::attributes([$name => 'value']))->toBe([$name => '<redacted>']);
+})->with([
+    'session_token', 'wallet.signature', 'user.password', 'Authorization', 'api-key',
+    'wallet.private_key', 'aws.access-key', 'gpg.passphrase', 'db.credentials', 'session.id',
+    'wallet.mnemonic', 'card.cvv', 'card_number', 'cardNo',
+    'otp', 'user.otp_code', 'user.pin', 'request.sign', 'x-auth-scheme', 'auth',
+]);
 
-    expect($clean)->toBe([
+it('keeps an attribute whose name only contains a secret word inside another word', function (string $name) {
+    expect(Scrub::attributes([$name => 'value']))->toBe([$name => 'value']);
+})->with([
+    'messaging.destination.name', 'game', 'design', 'task.assigned', 'ping', 'order.shipping', 'author', 'pinned', 'signal',
+]);
+
+it('keeps a count of tokens, and masks a token that is a number', function () {
+    expect(Scrub::attributes([
+        'gen_ai.usage.input_tokens' => 1234,
+        'max_tokens' => 100,
+        'token' => 123456,
+        'session_token' => 'x',
+        'personal_access_tokens' => 'x',
+    ]))->toBe([
+        'gen_ai.usage.input_tokens' => 1234,
+        'max_tokens' => 100,
+        'token' => '<redacted>',
         'session_token' => '<redacted>',
-        'wallet.signature' => '<redacted>',
-        'user.password' => '<redacted>',
-        'Authorization' => '<redacted>',
-        'api-key' => '<redacted>',
-        'messaging.destination.name' => 'priority',
-        'game' => 'crash',
+        'personal_access_tokens' => '<redacted>',
     ]);
 });
 
