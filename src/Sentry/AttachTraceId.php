@@ -11,9 +11,10 @@ use Sentry\EventHint;
 
 /**
  * Sentry `before_send` hook (config/sentry.php, as an array callable that survives `config:cache`):
- * tags the event with the trace id of the current OpenTelemetry span, so an error in Sentry or
- * GlitchTip leads to its trace, and drops the query string of the failing request (signed-URL
- * `signature=`, tokens), which the SDK otherwise sends in full even with `send_default_pii` off.
+ * tags the event with the trace and span ids of the current OpenTelemetry span, so an error in Sentry
+ * or GlitchTip leads to its trace, writes the event id onto that span (`sentry.event_id`), so the trace
+ * leads back, and drops the query string of the failing request (signed-URL `signature=`, tokens),
+ * which the SDK otherwise sends in full even with `send_default_pii` off.
  *
  * {@see ScrubSentryEvent} does the same and scrubs the rest of the event too.
  */
@@ -43,10 +44,18 @@ final class AttachTraceId
      */
     public static function tagTrace(Event $event): void
     {
-        $context = Span::getCurrent()->getContext();
+        $span = Span::getCurrent();
+        $context = $span->getContext();
 
-        if ($context->isValid()) {
-            $event->setTag('trace_id', $context->getTraceId());
+        if (! $context->isValid()) {
+            return;
+        }
+
+        $event->setTag('trace_id', $context->getTraceId());
+        $event->setTag('span_id', $context->getSpanId());
+
+        if ($span->isRecording()) {
+            $span->setAttribute('sentry.event_id', (string) $event->getId());
         }
     }
 }
