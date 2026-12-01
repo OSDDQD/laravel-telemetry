@@ -84,6 +84,34 @@ it('drops every send for the cooldown after a failed export', function (): void 
         ->and($inner->sends)->toBe(1);
 });
 
+it('does not open the breaker for one batch the collector refused', function (int $status): void {
+    $inner = scriptedTransport(new ErrorFuture(new RuntimeException('Bad Request', $status)));
+    $transport = new FailFastTransport($inner, $this->marker, 30);
+
+    expect(fn () => $transport->send('a')->await())->toThrow(RuntimeException::class);
+    expect(file_exists($this->marker))->toBeFalse();
+
+    expect(fn () => $transport->send('b')->await())->toThrow(RuntimeException::class);
+    expect($inner->sends)->toBe(2);
+})->with(['malformed' => 400, 'too large' => 413]);
+
+it('opens the breaker for a collector that is down, refuses everything or is not there', function (int $status): void {
+    $inner = scriptedTransport(new ErrorFuture(new RuntimeException($status === 0 ? 'Export retry limit exceeded' : 'refused', $status)));
+
+    expect(fn () => (new FailFastTransport($inner, $this->marker, 30))->send('a')->await())->toThrow(RuntimeException::class);
+    expect(file_exists($this->marker))->toBeTrue();
+})->with(['unauthorized' => 401, 'forbidden' => 403, 'wrong path' => 404, 'server error' => 500, 'network error or 503' => 0]);
+
+it('closes the breaker when the probe reaches the collector, even if it refuses that batch', function (): void {
+    touch($this->marker, time() - 31);
+    $inner = scriptedTransport(new ErrorFuture(new RuntimeException('Payload Too Large', 413)));
+
+    expect(fn () => (new FailFastTransport($inner, $this->marker, 30))->send('a')->await())->toThrow(RuntimeException::class);
+
+    clearstatcache(true, $this->marker);
+    expect(file_exists($this->marker))->toBeFalse();
+});
+
 it('shares the open breaker with other transports of the same marker', function (): void {
     touch($this->marker);
     $inner = scriptedTransport(new CompletedFuture(null));

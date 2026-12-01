@@ -8,6 +8,7 @@ use OpenTelemetry\SDK\Common\Export\TransportInterface;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
 use OpenTelemetry\SDK\Common\Future\CompletedFuture;
 use OpenTelemetry\SDK\Common\Future\FutureInterface;
+use RuntimeException;
 use Throwable;
 
 /**
@@ -21,9 +22,10 @@ use Throwable;
  * when the collector answers. A marker that cannot be opened for the lock (its
  * permissions changed under the process) gets the probe claimed without it.
  *
- * Any failed export opens the breaker, not only a dead collector: a timeout, a 5xx,
- * and also a 4xx such as 400 or 413 for one malformed or oversized batch. One poison
- * batch therefore drops all telemetry of the container for one cooldown.
+ * A failed export opens the breaker when the collector is down or refuses everything:
+ * a network error or timeout, a 5xx, a 401, 403 or 404. A 400 or 413 is one malformed
+ * or oversized batch from a collector that works, so it leaves the breaker as it was
+ * (and a probe that gets one closes it); the error still reaches the exporter.
  *
  * The state is the mtime of a marker file, not a property. Under classic FrankenPHP or
  * PHP-FPM every request is a fresh PHP request, so only the filesystem outlives one.
@@ -38,6 +40,12 @@ use Throwable;
  */
 final class FailFastTransport implements TransportInterface
 {
+    /**
+     * The statuses of a batch the collector refused for what it is, which the SDK's transport reports
+     * as the code of a `RuntimeException`.
+     */
+    private const array PAYLOAD_ERRORS = [400, 413];
+
     /**
      * @param  TransportInterface<CONTENT_TYPE>  $inner
      */
@@ -79,8 +87,13 @@ final class FailFastTransport implements TransportInterface
 
                 return $response;
             })
-            ->catch(function (Throwable $e): never {
-                @touch($this->marker);
+            ->catch(function (Throwable $e) use ($probe): never {
+                if (! self::isPayloadError($e)) {
+                    @touch($this->marker);
+                } elseif ($probe) {
+                    // The collector answered: it is up, only this batch was wrong.
+                    @unlink($this->marker);
+                }
 
                 throw $e;
             });
@@ -94,6 +107,11 @@ final class FailFastTransport implements TransportInterface
     public function forceFlush(?CancellationInterface $cancellation = null): bool
     {
         return $this->inner->forceFlush($cancellation);
+    }
+
+    private static function isPayloadError(Throwable $e): bool
+    {
+        return $e instanceof RuntimeException && in_array($e->getCode(), self::PAYLOAD_ERRORS, true);
     }
 
     /**
