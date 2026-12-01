@@ -12,6 +12,7 @@ use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Instrumentation\Configurator;
 use OpenTelemetry\API\Logs\LogRecord;
 use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\Context\ContextInterface;
 use OpenTelemetry\SDK\Common\Attribute\Attributes;
@@ -98,6 +99,26 @@ it('leaves no span active for the next request', function () {
 
         expect($root->getParentSpanId())->toBe('0000000000000000')
             ->and($root->getTraceId())->not->toBe($leaked->getContext()->getTraceId());
+    });
+});
+
+it('ends the spans a crashed request left open, so its trace arrives whole', function () {
+    withBatchingSdk(function (InMemorySpanExporter $spans) {
+        $tracer = Globals::tracerProvider()->getTracer('test');
+        $server = $tracer->spanBuilder('GET /orders')->startSpan();
+        Context::storage()->attach($server->storeInContext(Context::getCurrent()));
+        $query = $tracer->spanBuilder('sql SELECT')->startSpan();
+        Context::storage()->attach($query->storeInContext(Context::getCurrent()));
+
+        (new FlushTelemetry)->handle(null);
+
+        $sent = collect($spans->getSpans())->keyBy(fn ($span) => $span->getName());
+
+        expect($sent->keys()->sort()->values()->all())->toBe(['GET /orders', 'sql SELECT'])
+            ->and($sent['sql SELECT']->getParentSpanId())->toBe($sent['GET /orders']->getSpanId())
+            ->and($sent['GET /orders']->getStatus()->getCode())->toBe(StatusCode::STATUS_ERROR)
+            ->and($sent['GET /orders']->getStatus()->getDescription())->toBe('Span left open when the request was released')
+            ->and(Context::storage()->scope())->toBeNull();
     });
 });
 

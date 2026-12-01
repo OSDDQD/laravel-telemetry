@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Osddqd\LaravelTelemetry\Octane;
 
 use OpenTelemetry\API\Globals;
+use OpenTelemetry\API\Trace\Span;
+use OpenTelemetry\API\Trace\StatusCode;
 use OpenTelemetry\Context\Context;
 use OpenTelemetry\SDK\Logs\LoggerProviderInterface;
 use OpenTelemetry\SDK\Sdk;
@@ -29,11 +31,15 @@ use Throwable;
  *   no request, and with a dead collector the breaker answers at once ({@see FailFastTransport}).
  * - Leave the context empty. A hook that did not run its post-hook (a fatal inside the request) would
  *   leave its span active, and the next request would start as its child, in a trace
- *   that never ends. Every scope still open now belongs to a finished request.
+ *   that never ends. Every scope still open now belongs to a finished request. Its span is ended
+ *   first, as an error, so the crashed request's server span is sent and its children, which did
+ *   end, are not orphans.
  */
 final class FlushTelemetry
 {
     private const int MAX_OPEN_SCOPES = 64;
+
+    private const string LEFT_OPEN = 'Span left open when the request was released';
 
     public function handle(?object $event = null): void
     {
@@ -68,6 +74,13 @@ final class FlushTelemetry
 
             if ($scope === null) {
                 return;
+            }
+
+            $span = Span::fromContext($scope->context());
+
+            if ($span->isRecording()) {
+                $span->setStatus(StatusCode::STATUS_ERROR, self::LEFT_OPEN);
+                $span->end();
             }
 
             $scope->detach();
