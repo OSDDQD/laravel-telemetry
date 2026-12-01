@@ -175,7 +175,74 @@ final class Scrub
             };
         }
 
+        if (isset($clean['http.route'], $clean['url.path'])) {
+            self::maskRouteParameters($clean);
+        }
+
         return $clean;
+    }
+
+    /**
+     * A route parameter named like a secret (`reset/{token}`, `file-{signature}.zip`) puts the secret
+     * in the path. The path segment at its index is masked in `url.path` and in the path of `url.full`,
+     * each only when it has as many segments as the route: a parameter that spans segments, or an
+     * optional one left out, leaves that path alone.
+     *
+     * @param  array<string, mixed>  $clean
+     */
+    private static function maskRouteParameters(array &$clean): void
+    {
+        $route = $clean['http.route'];
+
+        if (! is_string($route) || ! str_contains($route, '{')) {
+            return;
+        }
+
+        $segments = explode('/', ltrim($route, '/'));
+        $secret = [];
+
+        foreach ($segments as $index => $segment) {
+            preg_match_all('/\{(\w+)(?::\w+)?\??\}/', $segment, $parameters);
+
+            foreach ($parameters[1] as $parameter) {
+                if (self::$secretNames[$parameter] ?? self::rememberSecretName($parameter)) {
+                    $secret[] = $index;
+                    break;
+                }
+            }
+        }
+
+        if ($secret === []) {
+            return;
+        }
+
+        if (is_string($clean['url.path'])) {
+            $clean['url.path'] = self::maskSegments($clean['url.path'], $secret, count($segments));
+        }
+
+        $full = $clean['url.full'] ?? null;
+
+        if (is_string($full) && preg_match('~^([a-z][a-z0-9+.\-]*://[^/?#]*)(/[^?#]*)?(.*)$~is', $full, $parts) === 1) {
+            $clean['url.full'] = $parts[1].self::maskSegments($parts[2], $secret, count($segments)).$parts[3];
+        }
+    }
+
+    /**
+     * @param  list<int>  $indices
+     */
+    private static function maskSegments(string $path, array $indices, int $count): string
+    {
+        $segments = explode('/', ltrim($path, '/'));
+
+        if (count($segments) !== $count) {
+            return $path;
+        }
+
+        foreach ($indices as $index) {
+            $segments[$index] = self::REDACTED;
+        }
+
+        return (str_starts_with($path, '/') ? '/' : '').implode('/', $segments);
     }
 
     /**

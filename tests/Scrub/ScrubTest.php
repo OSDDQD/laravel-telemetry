@@ -199,3 +199,31 @@ it('masks the extra names the app lists in TELEMETRY_SECRET_NAMES, taken literal
         'session_token' => '<redacted>',
     ]);
 });
+
+it('masks the path segment of a secret-named route parameter, in url.path and in url.full', function (string $route, string $path, string $masked) {
+    expect(Scrub::attributes([
+        'http.route' => $route,
+        'url.path' => $path,
+        'url.full' => 'https://user:pw@app.example/'.ltrim($path, '/').'?expires=1',
+    ]))->toBe([
+        'http.route' => $route,
+        'url.path' => $masked,
+        'url.full' => 'https://app.example/'.ltrim($masked, '/'),
+    ]);
+})->with([
+    'a token' => ['reset/{token}', '/reset/abc123', '/reset/<redacted>'],
+    'an optional one' => ['invite/{token?}', '/invite/abc', '/invite/<redacted>'],
+    'part of a segment' => ['files/{id}/file-{signature}.zip', '/files/7/file-deadbeef.zip', '/files/7/<redacted>'],
+    'a bound field' => ['wallets/{wallet}/keys/{privateKey:hash}', '/wallets/w1/keys/k9', '/wallets/w1/keys/<redacted>'],
+    'a path without its leading slash' => ['reset/{token}', 'reset/abc123', 'reset/<redacted>'],
+]);
+
+it('leaves the path alone when no parameter is a secret or the path does not line up with the route', function (string $route, string $path) {
+    $attributes = ['http.route' => $route, 'url.path' => $path, 'url.full' => "https://app.example{$path}"];
+
+    expect(Scrub::attributes($attributes))->toBe($attributes);
+})->with([
+    'no secret parameter' => ['orders/{order}', '/orders/42'],
+    'an optional one left out' => ['invite/{token?}', '/invite'],
+    'a parameter across segments' => ['docs/{token}', '/docs/a/b'],
+]);
