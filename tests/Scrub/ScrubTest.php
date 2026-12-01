@@ -227,3 +227,22 @@ it('leaves the path alone when no parameter is a secret or the path does not lin
     'an optional one left out' => ['invite/{token?}', '/invite'],
     'a parameter across segments' => ['docs/{token}', '/docs/a/b'],
 ]);
+
+it('keeps only the operation of a Redis script, whose arguments carry whole queue payloads', function (string $operation) {
+    expect(Scrub::attributes([
+        'db.system.name' => 'redis',
+        'db.operation.name' => $operation,
+        'db.query.text' => $operation.' "return redis.call(\'rpush\', KEYS[1], ARGV[1])" 1 queues:default {"uuid":"1","data":{"command":"O:13:\"App\\\\Jobs\\\\Pay\":1:{s:4:\"card\";s:4:\"4111\";}"}}',
+    ]))->toBe([
+        'db.system.name' => 'redis',
+        'db.operation.name' => $operation,
+        'db.query.text' => $operation,
+    ]);
+})->with(['EVAL', 'EVALSHA', 'evalsha']);
+
+it('keeps the text of other Redis commands and of a script on another database', function (array $attributes) {
+    expect(Scrub::attributes($attributes))->toBe($attributes);
+})->with([
+    'a Redis read' => [['db.system.name' => 'redis', 'db.operation.name' => 'GET', 'db.query.text' => 'GET cache:orders']],
+    'not Redis' => [['db.system.name' => 'mysql', 'db.operation.name' => 'EVAL', 'db.query.text' => 'EVAL x']],
+]);

@@ -57,6 +57,8 @@ final class Scrub
      */
     private const string ANCHORS = '~://|[?#]|, SQL: |Duplicate entry \'|value: \'|key \(|bearer|eyJ~i';
 
+    private const array REDIS_SCRIPTS = ['EVAL', 'EVALSHA'];
+
     private const int SECRET_NAMES_REMEMBERED = 2048;
 
     /**
@@ -177,6 +179,15 @@ final class Scrub
 
         if (isset($clean['http.route'], $clean['url.path'])) {
             self::maskRouteParameters($clean);
+        }
+
+        // auto-laravel writes every argument of a Redis command into the query text. A script's
+        // arguments are whatever it works on: the queue's scripts carry each job's whole payload.
+        if (isset($clean['db.query.text'], $clean['db.operation.name'])
+            && ($clean['db.system.name'] ?? null) === 'redis'
+            && is_string($clean['db.operation.name'])
+            && in_array(strtoupper($clean['db.operation.name']), self::REDIS_SCRIPTS, true)) {
+            $clean['db.query.text'] = $clean['db.operation.name'];
         }
 
         return $clean;
