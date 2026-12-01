@@ -35,11 +35,19 @@ final class Scrub
     private const string SECRET_NAME = '/password|passwd|secret|token|api[_-]?key|authorization|cookie|signature|bearer/i';
 
     /**
-     * A URL without its query string and fragment.
+     * The user and password of a URL of any scheme (`redis://default:pass@redis:6379`), which a connection
+     * error quotes. Only inside the authority: an `@` after the first `/` is part of the path.
+     */
+    private const string USERINFO = '~\b([a-z][a-z0-9+.\-]*://)[^\s/?#\'"`]*@~i';
+
+    /**
+     * A URL without its credentials, query string and fragment.
      */
     public static function url(string $url): string
     {
-        return (string) preg_replace('/[?#].*$/s', '', $url);
+        $url = (string) preg_replace('/[?#].*$/s', '', $url);
+
+        return (string) preg_replace(self::USERINFO, '$1', $url);
     }
 
     /**
@@ -47,6 +55,8 @@ final class Scrub
      */
     public static function text(string $text): string
     {
+        $text = (string) preg_replace(self::USERINFO, '$1', $text);
+
         // The query of a URL inside a sentence, up to the next space or quote.
         $text = (string) preg_replace('~(\bhttps?://[^\s?#\'"`]+)[?#][^\s\'"`]*~i', '$1', $text);
 

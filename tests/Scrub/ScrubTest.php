@@ -11,7 +11,15 @@ it('keeps the path of a URL and drops its query and fragment', function (string 
     'fragment' => ['https://games.example/crash#frag', 'https://games.example/crash'],
     'both' => ['https://casino.example/wallet/v1/bet?a=1&b=2#x', 'https://casino.example/wallet/v1/bet'],
     'nothing to drop' => ['https://games.example/check/r1', 'https://games.example/check/r1'],
+    'credentials' => ['https://user:pass@games.example/crash?t=1', 'https://games.example/crash'],
+    'credentials of any scheme' => ['redis://default:pass@redis:6379', 'redis://redis:6379'],
+    'an @ in the path, not in the host' => ['http://games.example/path@x', 'http://games.example/path@x'],
 ]);
+
+it('drops the credentials of a URL inside a sentence, and leaves e-mail addresses alone', function () {
+    expect(Scrub::text('Connection to redis://default:s3cret@redis:6379 refused, retried https://user:pw@api.example/v1 (mail ops@example.com about http://games.example/path@x)'))
+        ->toBe('Connection to redis://redis:6379 refused, retried https://api.example/v1 (mail ops@example.com about http://games.example/path@x)');
+});
 
 it('drops the query of a URL inside a sentence and nothing around it', function () {
     expect(Scrub::text('Wallet call to https://casino.example/wallet/v1/bet?token=abc&k=v failed, see "https://x.example/p?q=1" too'))
