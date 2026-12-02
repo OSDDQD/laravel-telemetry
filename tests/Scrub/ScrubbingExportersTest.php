@@ -18,6 +18,7 @@ use OpenTelemetry\SDK\Logs\Exporter\InMemoryExporter as InMemoryLogExporter;
 use OpenTelemetry\SDK\Logs\LoggerProvider;
 use OpenTelemetry\SDK\Logs\Processor\SimpleLogRecordProcessor;
 use OpenTelemetry\SDK\Logs\ReadableLogRecord;
+use OpenTelemetry\SDK\Resource\ResourceInfo;
 use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter as InMemorySpanExporter;
 use OpenTelemetry\SDK\Trace\SpanLimitsBuilder;
 use OpenTelemetry\SDK\Trace\SpanProcessor\BatchSpanProcessor;
@@ -369,10 +370,25 @@ it('ignores the usual health routes when TELEMETRY_IGNORED_ROUTES is not set', f
     expect(spanNames($memory))->toBe(['sql for orders', 'GET orders']);
 })->with(['up', 'health', 'healthz', 'ready', 'metrics', '/up']);
 
-it('replaces the default ignored routes with the ones in TELEMETRY_IGNORED_ROUTES', function () {
-    [$provider, $memory] = withEnv(['TELEMETRY_IGNORED_ROUTES' => 'ready'], fn (): array => batchingTracer(null));
+it('adds the routes in TELEMETRY_IGNORED_ROUTES to the default ones', function () {
+    [$provider, $memory] = withEnv(['TELEMETRY_IGNORED_ROUTES' => '/ready,/internal/ping,/up'], fn (): array => batchingTracer(null));
 
-    serve($provider->getTracer('test'), 'up');
+    $tracer = $provider->getTracer('test');
+    serve($tracer, 'up');
+    serve($tracer, 'metrics');
+    serve($tracer, 'internal/ping');
+    serve($tracer, 'orders');
+    $provider->forceFlush();
+
+    expect(spanNames($memory))->toBe(['sql for orders', 'GET orders']);
+});
+
+it('drops the default ignored routes when TELEMETRY_IGNORED_ROUTES lists none, keeping the others', function () {
+    [$provider, $memory] = withEnv(['TELEMETRY_IGNORED_ROUTES' => 'none,/internal/ping'], fn (): array => batchingTracer(null));
+
+    $tracer = $provider->getTracer('test');
+    serve($tracer, 'up');
+    serve($tracer, 'internal/ping');
     $provider->forceFlush();
 
     expect(spanNames($memory))->toBe(['sql for up', 'GET up']);
@@ -386,3 +402,40 @@ it('ignores no route when TELEMETRY_IGNORED_ROUTES is none', function () {
 
     expect(spanNames($memory))->toBe(['sql for up', 'GET up']);
 });
+
+it('puts OTEL_SERVICE_VERSION on the spans and logs of a resource without it, whatever OTEL_PHP_DETECTORS says', function () {
+    $spans = new InMemorySpanExporter;
+    $logs = new InMemoryLogExporter;
+    $emit = function () use ($spans, $logs): void {
+        $tracer = (new TracerProvider(new SimpleSpanProcessor(new ScrubbingSpanExporter($spans))))->getTracer('test');
+        $tracer->spanBuilder('first')->startSpan()->end();
+        $tracer->spanBuilder('second')->startSpan()->end();
+
+        (new LoggerProvider(new SimpleLogRecordProcessor(new ScrubbingLogRecordExporter($logs)), new InstrumentationScopeFactory(Attributes::factory())))
+            ->getLogger('test')->emit(new LogRecord('hello'));
+    };
+
+    withEnv(['OTEL_SERVICE_VERSION' => 'a1b2c3d', 'OTEL_PHP_DETECTORS' => 'env,sdk'], $emit);
+
+    [$first, $second] = $spans->getSpans();
+
+    expect($first->getResource()->getAttributes()->get('service.version'))->toBe('a1b2c3d')
+        ->and($second->getResource())->toBe($first->getResource())
+        ->and($logs->getStorage()[0]->getResource()->getAttributes()->get('service.version'))->toBe('a1b2c3d');
+});
+
+it('keeps a service.version the resource already has, and adds nothing without OTEL_SERVICE_VERSION', function (?string $version, ?string $expected) {
+    $memory = new InMemorySpanExporter;
+    $resource = ResourceInfo::create(Attributes::create(['service.name' => 'shop', ...($expected === 'from-resource' ? ['service.version' => 'from-resource'] : [])]));
+
+    withEnv(['OTEL_SERVICE_VERSION' => $version], fn () => (new TracerProvider(new SimpleSpanProcessor(new ScrubbingSpanExporter($memory)), resource: $resource))
+        ->getTracer('test')->spanBuilder('work')->startSpan()->end());
+
+    $attributes = $memory->getSpans()[0]->getResource()->getAttributes();
+
+    expect($attributes->get('service.version'))->toBe($expected)
+        ->and($attributes->get('service.name'))->toBe('shop');
+})->with([
+    'the resource wins' => ['a1b2c3d', 'from-resource'],
+    'no version set' => [null, null],
+]);

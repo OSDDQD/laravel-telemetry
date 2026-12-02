@@ -9,6 +9,7 @@ use OpenTelemetry\SDK\Common\Future\CompletedFuture;
 use OpenTelemetry\SDK\Common\Future\FutureInterface;
 use OpenTelemetry\SDK\Logs\LogRecordExporterInterface;
 use OpenTelemetry\SDK\Logs\ReadableLogRecord;
+use Osddqd\LaravelTelemetry\Resource\ServiceVersionBackfill;
 
 /**
  * The OTLP log exporter with {@see Scrub} applied to every record that leaves, and without the
@@ -21,7 +22,12 @@ use OpenTelemetry\SDK\Logs\ReadableLogRecord;
  */
 final class ScrubbingLogRecordExporter implements LogRecordExporterInterface
 {
-    public function __construct(private readonly LogRecordExporterInterface $inner) {}
+    private readonly ServiceVersionBackfill $serviceVersion;
+
+    public function __construct(private readonly LogRecordExporterInterface $inner)
+    {
+        $this->serviceVersion = ServiceVersionBackfill::fromEnv();
+    }
 
     /**
      * @param  iterable<ReadableLogRecord>  $batch
@@ -33,7 +39,7 @@ final class ScrubbingLogRecordExporter implements LogRecordExporterInterface
 
         foreach ($batch as $record) {
             if (! self::isDeprecationNotice($record)) {
-                $scrubbed[] = new ScrubbedLogRecord($record);
+                $scrubbed[] = new ScrubbedLogRecord($record, $this->serviceVersion);
             }
         }
 

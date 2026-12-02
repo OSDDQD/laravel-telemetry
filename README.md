@@ -24,7 +24,7 @@ The package is not on Packagist:
     { "type": "vcs", "url": "https://github.com/OSDDQD/laravel-telemetry.git" }
 ],
 "require": {
-    "osddqd/laravel-telemetry": "^0.3"
+    "osddqd/laravel-telemetry": "^0.4"
 }
 ```
 
@@ -61,10 +61,10 @@ The package reads its variables the way the SDK reads `OTEL_*`: the process envi
 | Variable | Default | Meaning |
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` | `30` | Seconds to drop exports after a failed one; `0` turns the breaker off. |
-| `OTEL_SERVICE_VERSION` | empty | The release the service runs (a git sha or an image tag): becomes the `service.version` resource attribute on every span and log, so traces and errors name the release. Set `SENTRY_RELEASE` to the same value. Empty: no attribute. `service.version=` in `OTEL_RESOURCE_ATTRIBUTES` (which the SDK reads itself) wins over it. Needs `ScrubbingExportersRegistrar`; with `OTEL_PHP_DETECTORS` set to a list without `all`, add `laravel_telemetry` to it, or the variable is ignored (`telemetry:doctor` warns). |
+| `OTEL_SERVICE_VERSION` | empty | The release the service runs (a git sha or an image tag): becomes the `service.version` resource attribute on every span and log, so traces and errors name the release. Set `SENTRY_RELEASE` to the same value. Empty: no attribute. `service.version=` in `OTEL_RESOURCE_ATTRIBUTES` (which the SDK reads itself) wins over it. Needs `ScrubbingExportersRegistrar`. It works with any `OTEL_PHP_DETECTORS` (the scrubbing exporters fill in a missing `service.version` themselves; listing `laravel_telemetry` is allowed and changes nothing). Metrics are not exported through the scrubbing exporters and keep the SDK's resource. |
 | `TELEMETRY_SAMPLE_UNSAMPLED_REMOTE_PARENTS` | `false` | `true` or `1`: a request whose `traceparent` says sampled=0 is traced anyway, in the caller's trace. **Turn it on for public HTTP services**: with the SDK's default `parentbased_always_on` any client can hide its request from traces and span metrics by sending that header. A parent that is local (a span of this process) still decides for its children. It replaces the `tracecontext` propagator with one that sets the sampled flag on a remote parent that lacks it (the sampler itself cannot be swapped), so `OTEL_PROPAGATORS` must include `tracecontext` (the default does), and what the service sends downstream carries sampled=1. Needs `ScrubbingExportersRegistrar`. |
 | `TELEMETRY_SECRET_NAMES` | empty | The app's own secret attribute names, as comma-separated fragments (`x-partner-sig,wallet.seed`). A name that contains one, in any case, has its value masked like the built-in names. The fragments are literal text, not patterns. |
-| `TELEMETRY_IGNORED_ROUTES` | `/up,/health,/healthz,/ready,/metrics` | Routes whose requests aren't traced, as comma-separated route URIs (`/up,/ready`, leading slash optional, a trailing `*` matches a prefix: `health/*`). Setting it replaces the default list (repeat the defaults you still want); `none` ignores no route. A server span whose `http.route` matches is dropped with every span of its trace in the same export batch, unless the request failed (status ERROR or a 5xx). Best effort: under Octane and PHP-FPM a batch is one request, but a span of that trace exported in another batch still goes out. |
+| `TELEMETRY_IGNORED_ROUTES` | `/up,/health,/healthz,/ready,/metrics` | Routes whose requests aren't traced, as comma-separated route URIs (`/up,/ready`, leading slash optional, a trailing `*` matches a prefix: `health/*`). Your routes are added to the defaults; `none` in the list drops the defaults (`none` alone ignores no route, `none,/internal/ping` only `/internal/ping`). A server span whose `http.route` matches is dropped with every span of its trace in the same export batch, unless the request failed (status ERROR or a 5xx). Best effort: under Octane and PHP-FPM a batch is one request, but a span of that trace exported in another batch still goes out. |
 | `TELEMETRY_PROPAGATE_HOSTS` | empty | Hosts whose `Http::` requests get the trace context, comma-separated: exact (`api.example.com`) or `*.example.com` for any subdomain (not `example.com` itself). Empty: no request gets it. |
 | `TELEMETRY_LONG_RUNNING_COMMANDS` | empty | The app's own daemons, as comma-separated artisan names (`orders:daemon,feeds:*`). Their `Command …` spans aren't sent. `octane:*`, `horizon[:*]`, `queue:work`, `queue:listen` and `schedule:work` are always dropped. |
 
@@ -102,9 +102,17 @@ Settings of the SDK, auto-laravel and PHP that this package assumes but doesn't 
 | `OTEL_RESOURCE_ATTRIBUTES` | standard SDK variable, read as is | Extra resource attributes (`deployment.environment.name=prod`). For the release use `OTEL_SERVICE_VERSION` above. |
 | php.ini `zend.exception_ignore_args` | `On` | Keeps argument values (passwords, tokens, models) out of every exception's trace. Check the runtime value with `php -i`: images differ. |
 
+## Upgrading from 0.3 to 0.4
+
+Require `"^0.4"` (`^0.3` does not reach it). One behaviour changes:
+
+- `TELEMETRY_IGNORED_ROUTES` adds to the default routes (`/up`, `/health`, `/healthz`, `/ready`, `/metrics`) instead of replacing them. If you set it to drop a default (to keep tracing `/metrics`, say), put `none` in the list: `none,/internal/ping` ignores `/internal/ping` only.
+
+`OTEL_SERVICE_VERSION` no longer depends on `OTEL_PHP_DETECTORS`: with a restricted list (`env,sdk`) the scrubbing exporters put the version on spans and logs anyway, and `telemetry:doctor` stops warning about it. An app that already lists `laravel_telemetry` keeps working with no second attribute.
+
 ## Upgrading from 0.2 to 0.3
 
-> **`OTEL_SERVICE_VERSION` is silently ignored when `OTEL_PHP_DETECTORS` is a list without `all` (for example `env,sdk`).** The SDK then runs only the detectors named, so add ours: `OTEL_PHP_DETECTORS=env,sdk,laravel_telemetry`. It is also ignored without `ScrubbingExportersRegistrar`. `php artisan telemetry:doctor` warns about both (row `OTEL_SERVICE_VERSION`); check `service.version` on a real span after the rollout.
+> **On 0.3.x, `OTEL_SERVICE_VERSION` is silently ignored when `OTEL_PHP_DETECTORS` is a list without `all` (for example `env,sdk`)** unless the list includes `laravel_telemetry`. 0.4 does not have that trap; on 0.3 check `service.version` on a real span after the rollout (`php artisan telemetry:doctor` warns).
 
 Require `"^0.3"` (`^0.2` does not reach it). Two things change on their own:
 

@@ -10,6 +10,7 @@ use OpenTelemetry\SDK\Common\Attribute\AttributesInterface;
 use OpenTelemetry\SDK\Common\Instrumentation\InstrumentationScopeInterface;
 use OpenTelemetry\SDK\Logs\ReadableLogRecord;
 use OpenTelemetry\SDK\Resource\ResourceInfo;
+use Osddqd\LaravelTelemetry\Resource\ServiceVersionBackfill;
 
 /**
  * A log record as the exporter sees it, with {@see Scrub} applied to its body and attributes, once:
@@ -28,8 +29,11 @@ final class ScrubbedLogRecord extends ReadableLogRecord
      */
     private readonly AttributesInterface $scrubbedAttributes;
 
-    public function __construct(private readonly ReadableLogRecord $record)
+    private readonly ResourceInfo $resource;
+
+    public function __construct(private readonly ReadableLogRecord $record, ?ServiceVersionBackfill $serviceVersion = null)
     {
+        $this->resource = $serviceVersion?->apply($record->getResource()) ?? $record->getResource();
         $this->scrubbedBody = Scrub::value($record->getBody());
         $this->scrubbedAttributes = ScrubbedAttributes::of($record->getAttributes());
     }
@@ -41,7 +45,7 @@ final class ScrubbedLogRecord extends ReadableLogRecord
 
     public function getResource(): ResourceInfo
     {
-        return $this->record->getResource();
+        return $this->resource;
     }
 
     public function getTimestamp(): ?int

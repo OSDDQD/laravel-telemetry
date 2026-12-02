@@ -11,6 +11,7 @@ use OpenTelemetry\SDK\Common\Future\CompletedFuture;
 use OpenTelemetry\SDK\Common\Future\FutureInterface;
 use OpenTelemetry\SDK\Trace\SpanDataInterface;
 use OpenTelemetry\SDK\Trace\SpanExporterInterface;
+use Osddqd\LaravelTelemetry\Resource\ServiceVersionBackfill;
 use Osddqd\LaravelTelemetry\Support\Env;
 
 /**
@@ -25,9 +26,9 @@ use Osddqd\LaravelTelemetry\Support\Env;
  * - `receive <queue>` is a worker's poll of an empty queue, one every `block_for` seconds around the
  *   clock; the job itself is the `process <queue>` span. Dropping them here also saves the export
  *   (a flush with nothing to send makes no request).
- * - The requests to the routes in `TELEMETRY_IGNORED_ROUTES` (health checks, a trailing `*` matches a
- *   prefix; `/up`, `/health`, `/healthz`, `/ready` and `/metrics` when it is not set, `none` for no route):
- *   a server span with a matching `http.route` goes with every span of its
+ * - The requests to `/up`, `/health`, `/healthz`, `/ready` and `/metrics`, and to the routes in
+ *   `TELEMETRY_IGNORED_ROUTES` on top of them (a trailing `*` matches a prefix; `none` in the list drops
+ *   the defaults): a server span with a matching `http.route` goes with every span of its
  *   trace in the same batch, unless the request failed (status ERROR or a 5xx). Best effort: the
  *   batch is one request under Octane and PHP-FPM, but a span of the trace in another batch is sent.
  */
@@ -54,12 +55,15 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
      */
     private readonly ?string $ignoredRoutes;
 
+    private readonly ServiceVersionBackfill $serviceVersion;
+
     /**
      * @param  list<string>|null  $longRunningCommands  artisan names; null reads them from the env
      * @param  list<string>|null  $ignoredRoutes  route URIs, leading slash optional; null reads them from the env (or the defaults)
      */
     public function __construct(private readonly SpanExporterInterface $inner, ?array $longRunningCommands = null, ?array $ignoredRoutes = null)
     {
+        $this->serviceVersion = ServiceVersionBackfill::fromEnv();
         $this->longRunningCommands = '/^Command '.self::alternatives([
             ...self::LONG_RUNNING_COMMANDS,
             ...($longRunningCommands ?? Env::list(self::LONG_RUNNING_COMMANDS_ENV)),
@@ -70,7 +74,8 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
     }
 
     /**
-     * The env's routes, the defaults when it is not set, none for the value `none`.
+     * The defaults plus the env's routes. `none` in the list drops the defaults: alone it ignores no route,
+     * and `none,/up` ignores only `/up`.
      *
      * @return list<string>
      */
@@ -78,11 +83,11 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
     {
         $routes = Env::list(self::IGNORED_ROUTES_ENV);
 
-        if ($routes === []) {
-            return self::DEFAULT_IGNORED_ROUTES;
+        if (in_array('none', $routes, true)) {
+            return array_values(array_diff($routes, ['none']));
         }
 
-        return $routes === ['none'] ? [] : $routes;
+        return array_values(array_unique([...self::DEFAULT_IGNORED_ROUTES, ...array_map(static fn (string $route): string => ltrim($route, '/'), $routes)]));
     }
 
     /**
@@ -97,7 +102,7 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
 
         foreach ($batch as $span) {
             if (! isset($ignoredTraces[$span->getTraceId()]) && ! $this->isNoise($span)) {
-                $kept[] = new ScrubbedSpanData($span);
+                $kept[] = new ScrubbedSpanData($span, $this->serviceVersion);
             }
         }
 

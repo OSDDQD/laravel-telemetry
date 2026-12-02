@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.4.0 - 2026-12-02
+
+### Changed
+
+- **`TELEMETRY_IGNORED_ROUTES` adds to the default routes** (`/up,/health,/healthz,/ready,/metrics`) instead of replacing them. To drop the defaults, put `none` in the list: `none` alone ignores no route, `none,/internal/ping` ignores only `/internal/ping`. This is why the release is 0.4: an app that set the variable to drop one of the defaults must now say `none`.
+- `OTEL_SERVICE_VERSION` reaches `service.version` whatever `OTEL_PHP_DETECTORS` lists. The scrubbing exporters fill in a missing `service.version` on the resource of every span and log they send (`Resource\ServiceVersionBackfill`), so an app with `OTEL_PHP_DETECTORS=env,sdk` no longer loses the version without a sign. A `service.version` already on the resource (the `laravel_telemetry` detector, `OTEL_RESOURCE_ATTRIBUTES`) is kept, so existing configs that list `laravel_telemetry` get no second attribute. Metrics keep the SDK's resource.
+- `telemetry:doctor` no longer warns about an `OTEL_PHP_DETECTORS` list without `laravel_telemetry`; it still warns when the scrubbing registrar is not active.
+
 ## 0.3.1 - 2026-12-02
 
 ### Changed

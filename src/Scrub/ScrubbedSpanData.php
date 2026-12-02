@@ -14,6 +14,7 @@ use OpenTelemetry\SDK\Trace\EventInterface;
 use OpenTelemetry\SDK\Trace\SpanDataInterface;
 use OpenTelemetry\SDK\Trace\StatusData;
 use OpenTelemetry\SDK\Trace\StatusDataInterface;
+use Osddqd\LaravelTelemetry\Resource\ServiceVersionBackfill;
 
 /**
  * A finished span as the exporter sees it, with {@see Scrub} applied to its name, status, attributes
@@ -36,8 +37,11 @@ final readonly class ScrubbedSpanData implements SpanDataInterface
      */
     private array $events;
 
-    public function __construct(private SpanDataInterface $span)
+    private ResourceInfo $resource;
+
+    public function __construct(private SpanDataInterface $span, ?ServiceVersionBackfill $serviceVersion = null)
     {
+        $this->resource = $serviceVersion?->apply($span->getResource()) ?? $span->getResource();
         $this->name = Scrub::text($span->getName());
         $this->status = self::scrubbedStatus($span->getStatus());
         $this->attributes = ScrubbedAttributes::of($span->getAttributes());
@@ -134,7 +138,7 @@ final readonly class ScrubbedSpanData implements SpanDataInterface
 
     public function getResource(): ResourceInfo
     {
-        return $this->span->getResource();
+        return $this->resource;
     }
 
     public function getTotalDroppedEvents(): int

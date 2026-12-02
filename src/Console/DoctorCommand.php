@@ -206,8 +206,9 @@ final class DoctorCommand extends Command
     }
 
     /**
-     * `OTEL_SERVICE_VERSION` only reaches the resource through the `laravel_telemetry` detector: it needs
-     * the scrubbing registrar, and an `OTEL_PHP_DETECTORS` that is `all` (the default) or lists it.
+     * `OTEL_SERVICE_VERSION` needs the scrubbing registrar: the exporters it registers put the version on
+     * what they send, whatever `OTEL_PHP_DETECTORS` says (the `laravel_telemetry` detector it also registers
+     * does the same for the rest of the SDK's resource, and is harmless when the list leaves it out).
      *
      * @return Row
      */
@@ -222,12 +223,6 @@ final class DoctorCommand extends Command
 
         if (! self::registered(static fn (): bool => Registry::resourceDetector(ServiceVersionDetector::NAME) instanceof ServiceVersionDetector)) {
             return [$name, self::WARN, "{$version} is set but never reaches service.version: ScrubbingExportersRegistrar is not active"];
-        }
-
-        $detectors = array_map(trim(...), explode(',', strtolower(self::sdk(Variables::OTEL_PHP_DETECTORS) ?? 'all')));
-
-        if (! array_intersect(['all', ServiceVersionDetector::NAME], $detectors)) {
-            return [$name, self::WARN, sprintf('%s is set but never reaches service.version: OTEL_PHP_DETECTORS=%s lacks %s, add it', $version, implode(',', $detectors), ServiceVersionDetector::NAME)];
         }
 
         return [$name, self::OK, "service.version={$version}"];
