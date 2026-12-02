@@ -138,22 +138,8 @@ final class FailFastTransport implements TransportInterface
     private function close(): void
     {
         if (@unlink($this->marker)) {
-            self::logInfo(sprintf('OTLP export breaker closed: the collector answers again. Dropped so far: %s.', self::summary(ExportDrops::read($this->marker))));
+            self::logInfo(sprintf('OTLP export breaker closed: the collector answers again. Dropped so far: %s.', (ExportDrops::describe(ExportDrops::read($this->marker)) ?: 'nothing')));
         }
-    }
-
-    /**
-     * @param  array<string, array{batches: int, bytes: int}>  $totals
-     */
-    private static function summary(array $totals): string
-    {
-        $parts = [];
-
-        foreach ($totals as $signal => $count) {
-            $parts[] = sprintf('%s %d exports (%d bytes)', $signal, $count['batches'], $count['bytes']);
-        }
-
-        return $parts === [] ? 'nothing' : implode(', ', $parts);
     }
 
     private static function isPayloadError(Throwable $e): bool

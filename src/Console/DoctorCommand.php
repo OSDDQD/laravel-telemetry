@@ -170,7 +170,7 @@ final class DoctorCommand extends Command
         clearstatcache(true, $marker);
         $openedAt = @filemtime($marker);
 
-        $dropped = self::dropped($endpoint);
+        $dropped = ExportDrops::describe(ExportDrops::totals($endpoint));
 
         if ($openedAt === false) {
             return ['breaker', self::OK, 'closed'.($dropped === '' ? '' : ", dropped since the container started: {$dropped}")];
@@ -186,20 +186,6 @@ final class DoctorCommand extends Command
         $state = $age >= 0 && $age < $cooldown ? 'exports are dropped' : 'the cooldown is over, the next export probes the collector';
 
         return ['breaker', self::WARN, sprintf('opened %d s ago after a failed export (cooldown %d s, %s): %s%s', $age, $cooldown, $state, $marker, $dropped === '' ? '' : "; dropped: {$dropped}")];
-    }
-
-    /**
-     * What the breaker dropped, as `traces 3 exports (1200 bytes), logs 1 exports (80 bytes)`; empty when nothing.
-     */
-    private static function dropped(string $endpoint): string
-    {
-        $parts = [];
-
-        foreach (ExportDrops::totals($endpoint) as $signal => $count) {
-            $parts[] = sprintf('%s %d exports (%d bytes)', $signal, $count['batches'], $count['bytes']);
-        }
-
-        return implode(', ', $parts);
     }
 
     /**

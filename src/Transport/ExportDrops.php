@@ -4,6 +4,8 @@ declare(strict_types=1);
 
 namespace Osddqd\LaravelTelemetry\Transport;
 
+use OpenTelemetry\SDK\Common\Configuration\Defaults;
+use OpenTelemetry\SDK\Common\Configuration\Variables;
 use Osddqd\LaravelTelemetry\Support\Env;
 
 /**
@@ -18,10 +20,6 @@ use Osddqd\LaravelTelemetry\Support\Env;
  */
 final class ExportDrops
 {
-    private const string ENDPOINT_ENV = 'OTEL_EXPORTER_OTLP_ENDPOINT';
-
-    private const string DEFAULT_ENDPOINT = 'http://localhost:4318';
-
     /**
      * Where the totals for a breaker marker live.
      *
@@ -60,6 +58,24 @@ final class ExportDrops
         } finally {
             fclose($handle); // releases the lock
         }
+    }
+
+    /**
+     * Totals as one line, `traces 3 exports (1200 bytes), logs …`; empty when nothing was dropped.
+     *
+     * @internal
+     *
+     * @param  array<string, array{batches: int, bytes: int}>  $totals
+     */
+    public static function describe(array $totals): string
+    {
+        $parts = [];
+
+        foreach ($totals as $signal => $count) {
+            $parts[] = sprintf('%s %d exports (%d bytes)', $signal, $count['batches'], $count['bytes']);
+        }
+
+        return implode(', ', $parts);
     }
 
     /**
@@ -150,7 +166,7 @@ final class ExportDrops
     private static function markers(?string $endpoint): array
     {
         $endpoints = $endpoint !== null ? [$endpoint] : array_values(array_unique(array_filter([
-            Env::string(self::ENDPOINT_ENV) ?? self::DEFAULT_ENDPOINT,
+            Env::string(Variables::OTEL_EXPORTER_OTLP_ENDPOINT) ?? Defaults::OTEL_EXPORTER_OTLP_ENDPOINT,
             Env::string('OTEL_EXPORTER_OTLP_TRACES_ENDPOINT'),
             Env::string('OTEL_EXPORTER_OTLP_LOGS_ENDPOINT'),
             Env::string('OTEL_EXPORTER_OTLP_METRICS_ENDPOINT'),
