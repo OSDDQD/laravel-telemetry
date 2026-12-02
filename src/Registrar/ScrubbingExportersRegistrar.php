@@ -31,7 +31,7 @@ final class ScrubbingExportersRegistrar implements RegistrarInterface
     {
         Registry::registerSpanExporterFactory('otlp', ScrubbingSpanExporterFactory::class, clobber: true);
         Registry::registerLogRecordExporterFactory('otlp', ScrubbingLogRecordExporterFactory::class, clobber: true);
-        Registry::registerResourceDetector('laravel_telemetry', new ServiceVersionDetector);
+        Registry::registerResourceDetector(ServiceVersionDetector::NAME, new ServiceVersionDetector);
 
         if (Env::bool(SampleUnsampledRemoteParent::ENV)) {
             Registry::registerTextMapPropagator('tracecontext', new SampleUnsampledRemoteParent(TraceContextPropagator::getInstance()), clobber: true);

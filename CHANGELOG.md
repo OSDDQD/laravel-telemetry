@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.3.1 - 2026-12-02
+
+### Changed
+
+- `telemetry:doctor` warns when `OTEL_SERVICE_VERSION` is set but cannot reach `service.version`: the scrubbing registrar is not active, or `OTEL_PHP_DETECTORS` is a list without `all` and without `laravel_telemetry`. The README says so prominently.
+
 ## 0.3.0 - 2026-12-02
 
 ### Added

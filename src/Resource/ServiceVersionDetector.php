@@ -22,6 +22,11 @@ final class ServiceVersionDetector implements ResourceDetectorInterface
 {
     public const string ENV = 'OTEL_SERVICE_VERSION';
 
+    /**
+     * The name it is registered under, which an `OTEL_PHP_DETECTORS` list that does not say `all` must include.
+     */
+    public const string NAME = 'laravel_telemetry';
+
     public function getResource(): ResourceInfo
     {
         $version = Env::string(self::ENV);

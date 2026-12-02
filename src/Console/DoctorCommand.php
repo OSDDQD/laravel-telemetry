@@ -12,6 +12,7 @@ use OpenTelemetry\SDK\Common\Configuration\Variables;
 use OpenTelemetry\SDK\Registry;
 use OpenTelemetry\SDK\Sdk;
 use Osddqd\LaravelTelemetry\Propagation\SampleUnsampledRemoteParent;
+use Osddqd\LaravelTelemetry\Resource\ServiceVersionDetector;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingLogRecordExporterFactory;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingSpanExporterFactory;
 use Osddqd\LaravelTelemetry\Support\Env;
@@ -80,6 +81,7 @@ final class DoctorCommand extends Command
             ),
             self::row('OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN', self::isTrue(Env::string('OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN')), 'true', "not true: a log's context is one nested attribute", self::WARN),
             self::sampler(),
+            self::serviceVersion(),
             self::batchDelay(),
         ];
 
@@ -215,6 +217,34 @@ final class DoctorCommand extends Command
         return str_starts_with($sampler, 'parentbased_')
             ? ['OTEL_TRACES_SAMPLER', self::WARN, "{$sampler}: a client's traceparent with sampled=0 hides its request; on public services set ".SampleUnsampledRemoteParent::ENV.'=true or use always_on']
             : ['OTEL_TRACES_SAMPLER', self::OK, $sampler];
+    }
+
+    /**
+     * `OTEL_SERVICE_VERSION` only reaches the resource through the `laravel_telemetry` detector: it needs
+     * the scrubbing registrar, and an `OTEL_PHP_DETECTORS` that is `all` (the default) or lists it.
+     *
+     * @return Row
+     */
+    private static function serviceVersion(): array
+    {
+        $name = ServiceVersionDetector::ENV;
+        $version = Env::string($name);
+
+        if ($version === null) {
+            return [$name, self::OK, 'not set: spans carry no service.version (unless OTEL_RESOURCE_ATTRIBUTES has one)'];
+        }
+
+        if (! self::registered(static fn (): bool => Registry::resourceDetector(ServiceVersionDetector::NAME) instanceof ServiceVersionDetector)) {
+            return [$name, self::WARN, "{$version} is set but never reaches service.version: ScrubbingExportersRegistrar is not active"];
+        }
+
+        $detectors = array_map(trim(...), explode(',', strtolower(self::sdk(Variables::OTEL_PHP_DETECTORS) ?? 'all')));
+
+        if (! array_intersect(['all', ServiceVersionDetector::NAME], $detectors)) {
+            return [$name, self::WARN, sprintf('%s is set but never reaches service.version: OTEL_PHP_DETECTORS=%s lacks %s, add it', $version, implode(',', $detectors), ServiceVersionDetector::NAME)];
+        }
+
+        return [$name, self::OK, "service.version={$version}"];
     }
 
     /**

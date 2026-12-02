@@ -169,3 +169,37 @@ it('reports what the breaker has dropped, also once it is closed', function () {
             ->and($row[1])->toContain('traces 2 exports (150 bytes)');
     });
 });
+
+it('warns when OTEL_SERVICE_VERSION cannot reach service.version', function (?string $detectors, bool $registrar, string $level, string $detail) {
+    withSavedRegistry(function () use ($detectors, $registrar, $level, $detail) {
+        if ($registrar) {
+            (new ScrubbingExportersRegistrar)->register();
+        }
+
+        $row = withEnv(['OTEL_SERVICE_VERSION' => 'abc123', 'OTEL_PHP_DETECTORS' => $detectors], fn (): array => doctor()[1]['OTEL_SERVICE_VERSION']);
+
+        expect($row[0])->toBe($level)
+            ->and($row[1])->toContain($detail);
+    });
+})->with([
+    'default detectors' => [null, true, 'ok', 'service.version=abc123'],
+    'all' => ['all', true, 'ok', 'service.version=abc123'],
+    'a list with ours' => ['env,sdk,laravel_telemetry', true, 'ok', 'service.version=abc123'],
+    'a list without ours' => ['env,sdk', true, 'warn', 'OTEL_PHP_DETECTORS=env,sdk lacks laravel_telemetry'],
+]);
+
+it('warns about OTEL_SERVICE_VERSION when the scrubbing registrar is not active', function () {
+    withSavedRegistry(function () {
+        $reflection = new ReflectionClass(Registry::class);
+        $reflection->setStaticPropertyValue('resourceDetectors', []);
+
+        $row = withEnv(['OTEL_SERVICE_VERSION' => 'abc123', 'OTEL_PHP_DETECTORS' => null], fn (): array => doctor()[1]['OTEL_SERVICE_VERSION']);
+
+        expect($row[0])->toBe('warn')
+            ->and($row[1])->toContain('ScrubbingExportersRegistrar is not active');
+    });
+});
+
+it('is fine without OTEL_SERVICE_VERSION', function () {
+    expect(withEnv(['OTEL_SERVICE_VERSION' => null], fn (): string => doctor()[1]['OTEL_SERVICE_VERSION'][0]))->toBe('ok');
+});
