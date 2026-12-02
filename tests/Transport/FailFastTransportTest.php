@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use OpenTelemetry\API\Behavior\Internal\Logging;
+use OpenTelemetry\API\Behavior\Internal\LogWriter\LogWriterInterface;
 use OpenTelemetry\SDK\Common\Export\TransportFactoryInterface;
 use OpenTelemetry\SDK\Common\Export\TransportInterface;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
@@ -10,6 +12,7 @@ use OpenTelemetry\SDK\Common\Future\ErrorFuture;
 use OpenTelemetry\SDK\Common\Future\FutureInterface;
 use OpenTelemetry\SDK\Registry;
 use Osddqd\LaravelTelemetry\Registrar\FailFastTransportRegistrar;
+use Osddqd\LaravelTelemetry\Transport\ExportDrops;
 use Osddqd\LaravelTelemetry\Transport\FailFastTransport;
 use Osddqd\LaravelTelemetry\Transport\FailFastTransportFactory;
 
@@ -61,6 +64,8 @@ afterEach(function (): void {
     if (is_file($this->marker)) {
         unlink($this->marker);
     }
+
+    @unlink(ExportDrops::fileFor($this->marker));
 });
 
 it('passes sends through while the collector answers', function (): void {
@@ -248,3 +253,168 @@ it('opens the breaker for the configured cooldown only', function (): void {
 
     expect($inner->sends)->toBe(1);
 });
+
+/**
+ * Runs the callback with the SDK's diagnostics going to a list, and returns what was logged as [level, message].
+ *
+ * @return list<array{0: string, 1: string}>
+ */
+function diagnostics(Closure $test): array
+{
+    $writer = new class implements LogWriterInterface
+    {
+        /** @var list<array{0: string, 1: string}> */
+        public array $lines = [];
+
+        public function write($level, string $message, array $context): void
+        {
+            $this->lines[] = [(string) $level, $message];
+        }
+    };
+    $before = Logging::logWriter();
+    Logging::setLogWriter($writer);
+
+    try {
+        $test();
+    } finally {
+        Logging::setLogWriter($before);
+    }
+
+    return $writer->lines;
+}
+
+it('logs one warning when the breaker opens, and none for the drops that follow', function (): void {
+    $inner = scriptedTransport(new ErrorFuture(new RuntimeException('connect timeout')));
+    $transport = new FailFastTransport($inner, $this->marker, 30);
+
+    $lines = diagnostics(function () use ($transport): void {
+        try {
+            $transport->send('a')->await();
+        } catch (RuntimeException) {
+        }
+
+        $transport->send('b')->await();
+        $transport->send('c')->await();
+    });
+
+    expect($lines)->toHaveCount(1)
+        ->and($lines[0][0])->toBe('warning')
+        ->and($lines[0][1])->toContain('connect timeout')->toContain('30');
+});
+
+it('logs nothing for a batch the collector refused', function (): void {
+    $transport = new FailFastTransport(scriptedTransport(new ErrorFuture(new RuntimeException('Bad Request', 400))), $this->marker, 30);
+
+    $lines = diagnostics(function () use ($transport): void {
+        try {
+            $transport->send('a')->await();
+        } catch (RuntimeException) {
+        }
+    });
+
+    expect($lines)->toBe([]);
+});
+
+it('does not log again when a failed probe keeps the breaker open', function (): void {
+    touch($this->marker, time() - 31);
+    $transport = new FailFastTransport(scriptedTransport(new ErrorFuture(new RuntimeException('still down'))), $this->marker, 30);
+
+    $lines = diagnostics(function () use ($transport): void {
+        try {
+            $transport->send('a')->await();
+        } catch (RuntimeException) {
+        }
+    });
+
+    expect($lines)->toBe([]);
+});
+
+it('logs one info line when the probe closes the breaker', function (): void {
+    touch($this->marker, time() - 31);
+    $transport = new FailFastTransport(scriptedTransport(new CompletedFuture(null)), $this->marker, 30, 'traces');
+
+    $lines = diagnostics(function () use ($transport): void {
+        $transport->send('a')->await();
+        $transport->send('b')->await();
+    });
+
+    expect($lines)->toHaveCount(1)
+        ->and($lines[0][0])->toBe('info');
+});
+
+it('counts the exports it drops, by signal, in a file that outlives the transport', function (): void {
+    touch($this->marker);
+    $traces = new FailFastTransport(scriptedTransport(new CompletedFuture(null)), $this->marker, 30, 'traces');
+    $logs = new FailFastTransport(scriptedTransport(new CompletedFuture(null)), $this->marker, 30, 'logs');
+
+    $traces->send('aaaa')->await();
+    $traces->send('bb')->await();
+    $logs->send('c')->await();
+
+    // A new transport object, as a new FPM request or worker has one.
+    expect(ExportDrops::read($this->marker))->toBe([
+        'traces' => ['batches' => 2, 'bytes' => 6],
+        'logs' => ['batches' => 1, 'bytes' => 1],
+    ]);
+
+    @unlink(ExportDrops::fileFor($this->marker));
+});
+
+it('does not count what it sends', function (): void {
+    (new FailFastTransport(scriptedTransport(new CompletedFuture(null)), $this->marker, 30, 'traces'))->send('a')->await();
+
+    expect(ExportDrops::read($this->marker))->toBe([]);
+});
+
+it('reads the totals of the collector the env points at, and renders them for Prometheus', function (): void {
+    withEnv([
+        'OTEL_EXPORTER_OTLP_ENDPOINT' => 'http://drops-collector:4318',
+        'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT' => null,
+        'OTEL_EXPORTER_OTLP_LOGS_ENDPOINT' => null,
+        'OTEL_EXPORTER_OTLP_METRICS_ENDPOINT' => null,
+    ], function (): void {
+        $marker = FailFastTransportFactory::markerFor('http://drops-collector:4318/v1/traces');
+        touch($marker);
+
+        try {
+            (new FailFastTransport(scriptedTransport(new CompletedFuture(null)), $marker, 30, 'traces'))->send('abc')->await();
+
+            expect(ExportDrops::totals())->toBe(['traces' => ['batches' => 1, 'bytes' => 3]])
+                ->and(ExportDrops::breakerOpen())->toBeTrue()
+                ->and(ExportDrops::prometheus())->toContain(
+                    'otel_export_dropped_batches_total{signal="traces"} 1',
+                    'otel_export_dropped_bytes_total{signal="traces"} 3',
+                    'otel_export_breaker_open 1',
+                );
+        } finally {
+            @unlink($marker);
+            @unlink(ExportDrops::fileFor($marker));
+        }
+    });
+});
+
+it('derives the signal from the OTLP path', function (string $endpoint, string $signal): void {
+    $inner = new class implements TransportFactoryInterface
+    {
+        public function create(string $endpoint, string $contentType, array $headers = [], $compression = null, float $timeout = 10., int $retryDelay = 100, int $maxRetries = 3, ?string $cacert = null, ?string $cert = null, ?string $key = null): TransportInterface
+        {
+            return scriptedTransport(new CompletedFuture(null));
+        }
+    };
+    $marker = FailFastTransportFactory::markerFor($endpoint);
+    touch($marker);
+
+    try {
+        (new FailFastTransportFactory($inner))->create($endpoint, 'application/x-protobuf')->send('x')->await();
+
+        expect(array_keys(ExportDrops::read($marker)))->toBe([$signal]);
+    } finally {
+        @unlink($marker);
+        @unlink(ExportDrops::fileFor($marker));
+    }
+})->with([
+    'traces' => ['http://signal-collector:4318/v1/traces', 'traces'],
+    'logs' => ['http://signal-collector:4318/v1/logs', 'logs'],
+    'metrics' => ['http://signal-collector:4318/v1/metrics', 'metrics'],
+    'something else' => ['http://signal-collector:4318/custom', 'unknown'],
+]);

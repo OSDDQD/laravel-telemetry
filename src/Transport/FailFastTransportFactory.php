@@ -45,6 +45,16 @@ final class FailFastTransportFactory implements TransportFactoryInterface
         return sys_get_temp_dir().'/otel-export-down-'.$user.'-'.hash('xxh3', $collector);
     }
 
+    /**
+     * The signal an OTLP/HTTP endpoint is for (`traces`, `logs`, `metrics`), `unknown` for any other path.
+     */
+    private static function signalOf(string $endpoint): string
+    {
+        $path = (string) (parse_url($endpoint, PHP_URL_PATH) ?? '');
+
+        return preg_match('#/v1/(traces|logs|metrics)/?$#', $path, $match) === 1 ? $match[1] : 'unknown';
+    }
+
     public function create(
         string $endpoint,
         string $contentType,
@@ -64,6 +74,6 @@ final class FailFastTransportFactory implements TransportFactoryInterface
             return $transport;
         }
 
-        return new FailFastTransport($transport, self::markerFor($endpoint), $cooldown);
+        return new FailFastTransport($transport, self::markerFor($endpoint), $cooldown, self::signalOf($endpoint));
     }
 }

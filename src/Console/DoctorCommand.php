@@ -11,9 +11,11 @@ use OpenTelemetry\SDK\Common\Configuration\Defaults;
 use OpenTelemetry\SDK\Common\Configuration\Variables;
 use OpenTelemetry\SDK\Registry;
 use OpenTelemetry\SDK\Sdk;
+use Osddqd\LaravelTelemetry\Propagation\SampleUnsampledRemoteParent;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingLogRecordExporterFactory;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingSpanExporterFactory;
 use Osddqd\LaravelTelemetry\Support\Env;
+use Osddqd\LaravelTelemetry\Transport\ExportDrops;
 use Osddqd\LaravelTelemetry\Transport\FailFastTransportFactory;
 use Throwable;
 
@@ -166,8 +168,10 @@ final class DoctorCommand extends Command
         clearstatcache(true, $marker);
         $openedAt = @filemtime($marker);
 
+        $dropped = self::dropped($endpoint);
+
         if ($openedAt === false) {
-            return ['breaker', self::OK, 'closed'];
+            return ['breaker', self::OK, 'closed'.($dropped === '' ? '' : ", dropped since the container started: {$dropped}")];
         }
 
         $cooldown = Env::int(FailFastTransportFactory::COOLDOWN_ENV, FailFastTransportFactory::COOLDOWN_SECONDS);
@@ -179,7 +183,21 @@ final class DoctorCommand extends Command
         $age = time() - $openedAt;
         $state = $age >= 0 && $age < $cooldown ? 'exports are dropped' : 'the cooldown is over, the next export probes the collector';
 
-        return ['breaker', self::WARN, sprintf('opened %d s ago after a failed export (cooldown %d s, %s): %s', $age, $cooldown, $state, $marker)];
+        return ['breaker', self::WARN, sprintf('opened %d s ago after a failed export (cooldown %d s, %s): %s%s', $age, $cooldown, $state, $marker, $dropped === '' ? '' : "; dropped: {$dropped}")];
+    }
+
+    /**
+     * What the breaker dropped, as `traces 3 exports (1200 bytes), logs 1 exports (80 bytes)`; empty when nothing.
+     */
+    private static function dropped(string $endpoint): string
+    {
+        $parts = [];
+
+        foreach (ExportDrops::totals($endpoint) as $signal => $count) {
+            $parts[] = sprintf('%s %d exports (%d bytes)', $signal, $count['batches'], $count['bytes']);
+        }
+
+        return implode(', ', $parts);
     }
 
     /**
@@ -189,8 +207,13 @@ final class DoctorCommand extends Command
     {
         $sampler = self::sdk(Variables::OTEL_TRACES_SAMPLER) ?? Defaults::OTEL_TRACES_SAMPLER;
 
+        if ($sampler === 'parentbased_always_on'
+            && self::registered(static fn (): bool => Registry::textMapPropagator('tracecontext') instanceof SampleUnsampledRemoteParent)) {
+            return ['OTEL_TRACES_SAMPLER', self::OK, "{$sampler} with ".SampleUnsampledRemoteParent::ENV.': a remote parent that is not sampled is sampled anyway'];
+        }
+
         return str_starts_with($sampler, 'parentbased_')
-            ? ['OTEL_TRACES_SAMPLER', self::WARN, "{$sampler}: a client's traceparent with sampled=0 hides its request; use always_on on public services"]
+            ? ['OTEL_TRACES_SAMPLER', self::WARN, "{$sampler}: a client's traceparent with sampled=0 hides its request; on public services set ".SampleUnsampledRemoteParent::ENV.'=true or use always_on']
             : ['OTEL_TRACES_SAMPLER', self::OK, $sampler];
     }
 

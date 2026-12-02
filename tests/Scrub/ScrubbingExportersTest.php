@@ -357,3 +357,32 @@ it('reads the ignored routes from the env', function () {
 
     expect(spanNames($memory))->toBe(['sql for orders', 'GET orders']);
 });
+
+it('ignores the usual health routes when TELEMETRY_IGNORED_ROUTES is not set', function (string $route) {
+    [$provider, $memory] = withEnv(['TELEMETRY_IGNORED_ROUTES' => null], fn (): array => batchingTracer(null));
+
+    $tracer = $provider->getTracer('test');
+    serve($tracer, $route);
+    serve($tracer, 'orders');
+    $provider->forceFlush();
+
+    expect(spanNames($memory))->toBe(['sql for orders', 'GET orders']);
+})->with(['up', 'health', 'healthz', 'ready', 'metrics', '/up']);
+
+it('replaces the default ignored routes with the ones in TELEMETRY_IGNORED_ROUTES', function () {
+    [$provider, $memory] = withEnv(['TELEMETRY_IGNORED_ROUTES' => 'ready'], fn (): array => batchingTracer(null));
+
+    serve($provider->getTracer('test'), 'up');
+    $provider->forceFlush();
+
+    expect(spanNames($memory))->toBe(['sql for up', 'GET up']);
+});
+
+it('ignores no route when TELEMETRY_IGNORED_ROUTES is none', function () {
+    [$provider, $memory] = withEnv(['TELEMETRY_IGNORED_ROUTES' => 'none'], fn (): array => batchingTracer(null));
+
+    serve($provider->getTracer('test'), 'up');
+    $provider->forceFlush();
+
+    expect(spanNames($memory))->toBe(['sql for up', 'GET up']);
+});

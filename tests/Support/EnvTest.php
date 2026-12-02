@@ -40,3 +40,15 @@ it('falls back to php.ini, where the SDK also looks', function () {
 
     expect(json_decode($process->getOutput(), true))->toBe([5, ['orders:daemon', 'feeds:*']]);
 });
+
+it('reads a flag: true and 1 switch it on, anything else leaves it off', function (?string $value, bool $expected) {
+    expect(withEnv(['TELEMETRY_ENV_FLAG_TEST' => $value], fn (): bool => Env::bool('TELEMETRY_ENV_FLAG_TEST')))->toBe($expected);
+})->with([
+    'unset' => [null, false],
+    'true' => ['true', true],
+    'TRUE' => [' TRUE ', true],
+    'one' => ['1', true],
+    'false' => ['false', false],
+    'zero' => ['0', false],
+    'junk' => ['yes please', false],
+]);

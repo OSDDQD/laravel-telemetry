@@ -38,6 +38,14 @@ final class Env
     }
 
     /**
+     * A flag: `true` (any case) or `1` switches it on, anything else, or nothing set, leaves it off.
+     */
+    public static function bool(string $name): bool
+    {
+        return in_array(strtolower(self::string($name) ?? ''), ['true', '1'], true);
+    }
+
+    /**
      * @return list<string>
      */
     public static function list(string $name): array

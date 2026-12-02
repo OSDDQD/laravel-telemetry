@@ -1,0 +1,35 @@
+<?php
+
+declare(strict_types=1);
+
+namespace Osddqd\LaravelTelemetry\Resource;
+
+use OpenTelemetry\SDK\Common\Attribute\Attributes;
+use OpenTelemetry\SDK\Resource\ResourceDetectorInterface;
+use OpenTelemetry\SDK\Resource\ResourceInfo;
+use OpenTelemetry\SDK\Resource\ResourceInfoFactory;
+use Osddqd\LaravelTelemetry\Registrar\ScrubbingExportersRegistrar;
+use Osddqd\LaravelTelemetry\Support\Env;
+
+/**
+ * The `service.version` resource attribute from `OTEL_SERVICE_VERSION` (a git sha, an image tag), so traces
+ * and logs name the release that produced them. Nothing is added while the variable is empty.
+ *
+ * {@see ScrubbingExportersRegistrar} registers it. The SDK puts registered detectors below
+ * `OTEL_RESOURCE_ATTRIBUTES`, so a `service.version=` in that variable wins.
+ */
+final class ServiceVersionDetector implements ResourceDetectorInterface
+{
+    public const string ENV = 'OTEL_SERVICE_VERSION';
+
+    public function getResource(): ResourceInfo
+    {
+        $version = Env::string(self::ENV);
+
+        if ($version === null) {
+            return ResourceInfoFactory::emptyResource();
+        }
+
+        return ResourceInfo::create(Attributes::create(['service.version' => $version]));
+    }
+}

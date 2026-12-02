@@ -3,8 +3,11 @@
 declare(strict_types=1);
 
 use Illuminate\Support\Facades\Artisan;
+use OpenTelemetry\API\Trace\Propagation\TraceContextPropagator;
+use OpenTelemetry\SDK\Registry;
 use Osddqd\LaravelTelemetry\Registrar\FailFastTransportRegistrar;
 use Osddqd\LaravelTelemetry\Registrar\ScrubbingExportersRegistrar;
+use Osddqd\LaravelTelemetry\Transport\ExportDrops;
 use Osddqd\LaravelTelemetry\Transport\FailFastTransportFactory;
 
 /**
@@ -122,5 +125,47 @@ it('warns while the breaker holds exports back', function () {
         expect($open[0])->toBe('warn')
             ->and($open[1])->toContain('5 s ago')
             ->and(doctor()[1]['breaker'][0])->toBe('ok');
+    });
+});
+
+it('takes parentbased_always_on for fine once remote parents that are not sampled are sampled anyway', function () {
+    withSavedRegistry(function () {
+        (new ScrubbingExportersRegistrar)->register();
+
+        $row = withEnv(['OTEL_TRACES_SAMPLER' => null, 'TELEMETRY_SAMPLE_UNSAMPLED_REMOTE_PARENTS' => 'true'], function (): array {
+            (new ScrubbingExportersRegistrar)->register();
+
+            return doctor()[1]['OTEL_TRACES_SAMPLER'];
+        });
+
+        expect($row[0])->toBe('ok')
+            ->and($row[1])->toContain('parentbased_always_on')->toContain('TELEMETRY_SAMPLE_UNSAMPLED_REMOTE_PARENTS');
+    });
+});
+
+it('still warns about parentbased_always_on when the flag is set but the registrar is not on', function () {
+    withSavedRegistry(function () {
+        Registry::registerTextMapPropagator('tracecontext', TraceContextPropagator::getInstance(), clobber: true);
+
+        $row = withEnv(['OTEL_TRACES_SAMPLER' => null, 'TELEMETRY_SAMPLE_UNSAMPLED_REMOTE_PARENTS' => 'true'], fn (): array => doctor()[1]['OTEL_TRACES_SAMPLER']);
+
+        expect($row[0])->toBe('warn');
+    });
+});
+
+it('reports what the breaker has dropped, also once it is closed', function () {
+    withEnv(['OTEL_EXPORTER_OTLP_ENDPOINT' => 'http://127.0.0.1:9', 'OTEL_EXPORTER_OTLP_TRACES_ENDPOINT' => null, 'OTEL_EXPORTER_OTLP_TIMEOUT' => '100'], function () {
+        $marker = FailFastTransportFactory::markerFor('http://127.0.0.1:9');
+        ExportDrops::record($marker, 'traces', 100);
+        ExportDrops::record($marker, 'traces', 50);
+
+        try {
+            $row = doctor()[1]['breaker'];
+        } finally {
+            @unlink(ExportDrops::fileFor($marker));
+        }
+
+        expect($row[0])->toBe('ok')
+            ->and($row[1])->toContain('traces 2 exports (150 bytes)');
     });
 });

@@ -25,8 +25,9 @@ use Osddqd\LaravelTelemetry\Support\Env;
  * - `receive <queue>` is a worker's poll of an empty queue, one every `block_for` seconds around the
  *   clock; the job itself is the `process <queue>` span. Dropping them here also saves the export
  *   (a flush with nothing to send makes no request).
- * - The requests to the routes in `TELEMETRY_IGNORED_ROUTES` (health checks: `/up,/ready`, a trailing
- *   `*` matches a prefix): a server span with a matching `http.route` goes with every span of its
+ * - The requests to the routes in `TELEMETRY_IGNORED_ROUTES` (health checks, a trailing `*` matches a
+ *   prefix; `/up`, `/health`, `/healthz`, `/ready` and `/metrics` when it is not set, `none` for no route):
+ *   a server span with a matching `http.route` goes with every span of its
  *   trace in the same batch, unless the request failed (status ERROR or a 5xx). Best effort: the
  *   batch is one request under Octane and PHP-FPM, but a span of the trace in another batch is sent.
  */
@@ -41,6 +42,11 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
      */
     private const array LONG_RUNNING_COMMANDS = ['octane:*', 'horizon', 'horizon:*', 'queue:work', 'queue:listen', 'schedule:work'];
 
+    /**
+     * @var list<string>
+     */
+    private const array DEFAULT_IGNORED_ROUTES = ['up', 'health', 'healthz', 'ready', 'metrics'];
+
     private readonly string $longRunningCommands;
 
     /**
@@ -50,7 +56,7 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
 
     /**
      * @param  list<string>|null  $longRunningCommands  artisan names; null reads them from the env
-     * @param  list<string>|null  $ignoredRoutes  route URIs, leading slash optional; null reads them from the env
+     * @param  list<string>|null  $ignoredRoutes  route URIs, leading slash optional; null reads them from the env (or the defaults)
      */
     public function __construct(private readonly SpanExporterInterface $inner, ?array $longRunningCommands = null, ?array $ignoredRoutes = null)
     {
@@ -59,8 +65,24 @@ final class ScrubbingSpanExporter implements SpanExporterInterface
             ...($longRunningCommands ?? Env::list(self::LONG_RUNNING_COMMANDS_ENV)),
         ]).'$/';
 
-        $routes = array_map(static fn (string $route): string => ltrim($route, '/'), $ignoredRoutes ?? Env::list(self::IGNORED_ROUTES_ENV));
+        $routes = array_map(static fn (string $route): string => ltrim($route, '/'), $ignoredRoutes ?? self::ignoredRoutesFromEnv());
         $this->ignoredRoutes = $routes === [] ? null : '/^'.self::alternatives($routes).'$/';
+    }
+
+    /**
+     * The env's routes, the defaults when it is not set, none for the value `none`.
+     *
+     * @return list<string>
+     */
+    private static function ignoredRoutesFromEnv(): array
+    {
+        $routes = Env::list(self::IGNORED_ROUTES_ENV);
+
+        if ($routes === []) {
+            return self::DEFAULT_IGNORED_ROUTES;
+        }
+
+        return $routes === ['none'] ? [] : $routes;
     }
 
     /**

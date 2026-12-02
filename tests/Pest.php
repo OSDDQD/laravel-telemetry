@@ -2,6 +2,8 @@
 
 declare(strict_types=1);
 
+use OpenTelemetry\API\Behavior\Internal\Logging;
+use OpenTelemetry\API\Behavior\Internal\LogWriter\NoopLogWriter;
 use OpenTelemetry\API\Common\Time\Clock;
 use OpenTelemetry\API\Globals;
 use OpenTelemetry\API\Instrumentation\Configurator;
@@ -17,6 +19,9 @@ use OpenTelemetry\SDK\Trace\TracerProvider;
 use Osddqd\LaravelTelemetry\Tests\TestCase;
 
 pest()->extend(TestCase::class)->in(__DIR__);
+
+// The SDK's diagnostics go to stderr: the breaker's state changes must not fill the suite's output.
+pest()->beforeEach(fn () => Logging::setLogWriter(new NoopLogWriter))->in(__DIR__);
 
 /**
  * Runs the callback with the SDK switched on and the global providers replaced by batching ones that
@@ -65,7 +70,7 @@ function spanNames(InMemorySpanExporter $exporter): array
 function withSavedRegistry(Closure $test): void
 {
     $registry = new ReflectionClass(Registry::class);
-    $saved = collect(['spanExporterFactories', 'logRecordExporterFactories', 'transportFactories', 'registrarsRun', 'registrarsLoaded'])
+    $saved = collect(['spanExporterFactories', 'logRecordExporterFactories', 'transportFactories', 'textMapPropagators', 'resourceDetectors', 'registrarsRun', 'registrarsLoaded'])
         ->mapWithKeys(fn (string $property): array => [$property => $registry->getStaticPropertyValue($property)]);
 
     try {

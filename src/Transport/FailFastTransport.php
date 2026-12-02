@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Osddqd\LaravelTelemetry\Transport;
 
+use OpenTelemetry\API\Behavior\LogsMessagesTrait;
 use OpenTelemetry\SDK\Common\Export\TransportInterface;
 use OpenTelemetry\SDK\Common\Future\CancellationInterface;
 use OpenTelemetry\SDK\Common\Future\CompletedFuture;
@@ -29,12 +30,18 @@ use Throwable;
  * own breaker and its own probe. The marker lives in the temp directory, which all
  * processes of one container share, one per collector and effective user.
  *
+ * It says so when it changes state, in the SDK's diagnostics log: one warning when it opens and one info
+ * line when a probe closes it, never one per dropped export. What it drops is counted per signal in
+ * {@see ExportDrops}.
+ *
  * @template CONTENT_TYPE of string
  *
  * @implements TransportInterface<CONTENT_TYPE>
  */
 final class FailFastTransport implements TransportInterface
 {
+    use LogsMessagesTrait;
+
     /**
      * The statuses of a batch the collector refused for what it is, which the SDK's transport reports
      * as the code of a `RuntimeException`.
@@ -48,6 +55,7 @@ final class FailFastTransport implements TransportInterface
         private readonly TransportInterface $inner,
         private readonly string $marker,
         private readonly int $cooldownSeconds,
+        private readonly string $signal = 'unknown',
     ) {}
 
     public function contentType(): string
@@ -68,6 +76,8 @@ final class FailFastTransport implements TransportInterface
 
             if ($claim === false) {
                 // A dropped batch reports success: the exporter would log every drop otherwise.
+                ExportDrops::record($this->marker, $this->signal, strlen($payload));
+
                 return new CompletedFuture(null);
             }
 
@@ -77,17 +87,17 @@ final class FailFastTransport implements TransportInterface
         return $this->inner->send($payload, $cancellation)
             ->map(function (mixed $response) use ($probe): mixed {
                 if ($probe) {
-                    @unlink($this->marker);
+                    $this->close();
                 }
 
                 return $response;
             })
             ->catch(function (Throwable $e) use ($probe): never {
                 if (! self::isPayloadError($e)) {
-                    @touch($this->marker);
+                    $this->open($e);
                 } elseif ($probe) {
                     // The collector answered: it is up, only this batch was wrong.
-                    @unlink($this->marker);
+                    $this->close();
                 }
 
                 throw $e;
@@ -102,6 +112,48 @@ final class FailFastTransport implements TransportInterface
     public function forceFlush(?CancellationInterface $cancellation = null): bool
     {
         return $this->inner->forceFlush($cancellation);
+    }
+
+    /**
+     * Opens the breaker, or restarts its cooldown, and says so only when it was closed.
+     */
+    private function open(Throwable $e): void
+    {
+        $wasClosed = $this->openedAt() === null;
+        @touch($this->marker);
+
+        if ($wasClosed) {
+            self::logWarning(sprintf(
+                'OTLP export breaker opened (%s): exports are dropped for %d s, then one probe retries. Drops are counted by %s.',
+                $e->getMessage(),
+                $this->cooldownSeconds,
+                ExportDrops::class,
+            ));
+        }
+    }
+
+    /**
+     * Closes the breaker, and says so when this call is the one that removed the marker.
+     */
+    private function close(): void
+    {
+        if (@unlink($this->marker)) {
+            self::logInfo(sprintf('OTLP export breaker closed: the collector answers again. Dropped so far: %s.', self::summary(ExportDrops::read($this->marker))));
+        }
+    }
+
+    /**
+     * @param  array<string, array{batches: int, bytes: int}>  $totals
+     */
+    private static function summary(array $totals): string
+    {
+        $parts = [];
+
+        foreach ($totals as $signal => $count) {
+            $parts[] = sprintf('%s %d exports (%d bytes)', $signal, $count['batches'], $count['bytes']);
+        }
+
+        return $parts === [] ? 'nothing' : implode(', ', $parts);
     }
 
     private static function isPayloadError(Throwable $e): bool

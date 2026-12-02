@@ -6,8 +6,8 @@ and the SDK's autoloader. It doesn't instrument anything itself. It changes how 
 
 | Piece | What it does | How it's switched on |
 |---|---|---|
-| `FailFastTransportRegistrar` | OTLP/HTTP without retries, behind a breaker: after an export fails on the network, a timeout, a 5xx, a 401, 403 or 404, every export is dropped for `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` seconds (default 30, `0` disables it), and one probe at a time, claimed under a lock on the breaker's file, tries again. A 400 or 413 is one bad batch: it leaves the breaker closed. All processes of a container that run as the same user share the state through a file in the temp directory (`otel-export-down-<uid>-<collector hash>`). A marker dated in the future, after the clock was stepped back, counts as expired. | `extra.spi` in the app's composer.json |
-| `ScrubbingExportersRegistrar` | Wraps the `otlp` span and log exporters. It strips URL credentials (`scheme://user:pass@`, any scheme), query strings (in text too, of a URL of any scheme or a relative one), stack traces, SQL statements, bearer tokens and JWTs, the values MySQL, MariaDB and PostgreSQL quote in errors (duplicate entry, incorrect value, `Key (…)=(…)`), cache keys and secret-named attributes (password, secret, token, API, private and access key, credential, session id, card number, `otp`, `pin`, …), at any depth of a nested value, in a log body too. A Redis `EVAL` or `EVALSHA` keeps only the operation as its `db.query.text`, since a script's arguments can be whole queue payloads, and a `ZREM`, `SREM` or `LREM` keeps its operation and key (the queue deletes a finished job by its payload). The path segment that holds a secret-named route parameter (`reset/{token}`, `file-{signature}.zip`) is masked in `url.path` and `url.full`, when the path lines up with the route (a trailing slash and the base path of an app in a subdirectory are allowed for). A number under a plural `tokens` (`gen_ai.usage.input_tokens`) is a counter and stays. It drops the lifetime spans of long-running commands, empty-queue `receive` polls and the traces of `TELEMETRY_IGNORED_ROUTES`, and it drops PHP deprecation notices from logs. | `extra.spi` in the app's composer.json |
+| `FailFastTransportRegistrar` | OTLP/HTTP without retries, behind a breaker: after an export fails on the network, a timeout, a 5xx, a 401, 403 or 404, every export is dropped for `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` seconds (default 30, `0` disables it), and one probe at a time, claimed under a lock on the breaker's file, tries again. A 400 or 413 is one bad batch: it leaves the breaker closed. All processes of a container that run as the same user share the state through a file in the temp directory (`otel-export-down-<uid>-<collector hash>`). A marker dated in the future, after the clock was stepped back, counts as expired. It logs (the SDK's diagnostics, stderr by default) one warning when the breaker opens and one info line when a probe closes it, never one per dropped export, and counts what it drops (see [Dropped exports](#dropped-exports)). | `extra.spi` in the app's composer.json |
+| `ScrubbingExportersRegistrar` | Wraps the `otlp` span and log exporters. It strips URL credentials (`scheme://user:pass@`, any scheme), query strings (in text too, of a URL of any scheme or a relative one), stack traces, SQL statements, bearer tokens and JWTs, the values MySQL, MariaDB and PostgreSQL quote in errors (duplicate entry, incorrect value, `Key (…)=(…)`), cache keys and secret-named attributes (password, secret, token, API, private and access key, credential, session id, card number, `otp`, `pin`, …), at any depth of a nested value, in a log body too. A Redis `EVAL` or `EVALSHA` keeps only the operation as its `db.query.text`, since a script's arguments can be whole queue payloads, and a `ZREM`, `SREM` or `LREM` keeps its operation and key (the queue deletes a finished job by its payload). The path segment that holds a secret-named route parameter (`reset/{token}`, `file-{signature}.zip`) is masked in `url.path` and `url.full`, when the path lines up with the route (a trailing slash and the base path of an app in a subdirectory are allowed for). A number under a plural `tokens` (`gen_ai.usage.input_tokens`) is a counter and stays. It drops the lifetime spans of long-running commands, empty-queue `receive` polls and the traces of `TELEMETRY_IGNORED_ROUTES`, and it drops PHP deprecation notices from logs. The same registrar adds `service.version` to the resource from `OTEL_SERVICE_VERSION` and, with `TELEMETRY_SAMPLE_UNSAMPLED_REMOTE_PARENTS=true`, samples the requests of remote parents that are not sampled (see [Environment](#environment)). | `extra.spi` in the app's composer.json |
 | `TelemetryServiceProvider` / `FlushTelemetry` | Under Octane, sends each request's spans and logs on `OperationReleased`, once the client is gone. It ends the spans a crashed request left open (status ERROR, `Span left open when the request was released`), so that request's trace is sent whole, and clears their scopes. Octane before 2.24 has no `OperationReleased`: there it does nothing. | Laravel package discovery (no-op without Octane) |
 | `Queue\FlushTelemetry` | In a queue worker (`queue:work`, Horizon), sends the spans and logs a job recorded on `Looping`, before the worker takes the next job, and on `WorkerStopping`. It leaves the worker's own command span open. | Laravel package discovery |
 | `Http\PropagateTraceContext` | Adds the trace context headers (`traceparent`) to `Http::` requests to the hosts in `TELEMETRY_PROPAGATE_HOSTS`, so the app's own services join the caller's trace. auto-laravel propagates into queue payloads and responses only. It covers Laravel's HTTP client, not Guzzle or curl used directly. auto-laravel doesn't make its client span current, so the downstream server span is a sibling of that client span. | `TELEMETRY_PROPAGATE_HOSTS`, wired by `TelemetryServiceProvider` (off while the SDK is disabled) |
@@ -24,7 +24,7 @@ The package is not on Packagist:
     { "type": "vcs", "url": "https://github.com/OSDDQD/laravel-telemetry.git" }
 ],
 "require": {
-    "osddqd/laravel-telemetry": "^0.2"
+    "osddqd/laravel-telemetry": "^0.3"
 }
 ```
 
@@ -61,10 +61,32 @@ The package reads its variables the way the SDK reads `OTEL_*`: the process envi
 | Variable | Default | Meaning |
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_FAILURE_COOLDOWN` | `30` | Seconds to drop exports after a failed one; `0` turns the breaker off. |
+| `OTEL_SERVICE_VERSION` | empty | The release the service runs (a git sha or an image tag): becomes the `service.version` resource attribute on every span and log, so traces and errors name the release. Set `SENTRY_RELEASE` to the same value. Empty: no attribute. `service.version=` in `OTEL_RESOURCE_ATTRIBUTES` (which the SDK reads itself) wins over it. Needs `ScrubbingExportersRegistrar`; with `OTEL_PHP_DETECTORS` set to a list without `all`, add `laravel_telemetry` to it. |
+| `TELEMETRY_SAMPLE_UNSAMPLED_REMOTE_PARENTS` | `false` | `true` or `1`: a request whose `traceparent` says sampled=0 is traced anyway, in the caller's trace. **Turn it on for public HTTP services**: with the SDK's default `parentbased_always_on` any client can hide its request from traces and span metrics by sending that header. A parent that is local (a span of this process) still decides for its children. It replaces the `tracecontext` propagator with one that sets the sampled flag on a remote parent that lacks it (the sampler itself cannot be swapped), so `OTEL_PROPAGATORS` must include `tracecontext` (the default does), and what the service sends downstream carries sampled=1. Needs `ScrubbingExportersRegistrar`. |
 | `TELEMETRY_SECRET_NAMES` | empty | The app's own secret attribute names, as comma-separated fragments (`x-partner-sig,wallet.seed`). A name that contains one, in any case, has its value masked like the built-in names. The fragments are literal text, not patterns. |
-| `TELEMETRY_IGNORED_ROUTES` | empty | Routes whose requests aren't traced, as comma-separated route URIs (`/up,/ready`, leading slash optional, a trailing `*` matches a prefix: `health/*`). A server span whose `http.route` matches is dropped with every span of its trace in the same export batch, unless the request failed (status ERROR or a 5xx). Best effort: under Octane and PHP-FPM a batch is one request, but a span of that trace exported in another batch still goes out. |
+| `TELEMETRY_IGNORED_ROUTES` | `/up,/health,/healthz,/ready,/metrics` | Routes whose requests aren't traced, as comma-separated route URIs (`/up,/ready`, leading slash optional, a trailing `*` matches a prefix: `health/*`). Setting it replaces the default list (repeat the defaults you still want); `none` ignores no route. A server span whose `http.route` matches is dropped with every span of its trace in the same export batch, unless the request failed (status ERROR or a 5xx). Best effort: under Octane and PHP-FPM a batch is one request, but a span of that trace exported in another batch still goes out. |
 | `TELEMETRY_PROPAGATE_HOSTS` | empty | Hosts whose `Http::` requests get the trace context, comma-separated: exact (`api.example.com`) or `*.example.com` for any subdomain (not `example.com` itself). Empty: no request gets it. |
 | `TELEMETRY_LONG_RUNNING_COMMANDS` | empty | The app's own daemons, as comma-separated artisan names (`orders:daemon,feeds:*`). Their `Command …` spans aren't sent. `octane:*`, `horizon[:*]`, `queue:work`, `queue:listen` and `schedule:work` are always dropped. |
+
+## Scrubbing: one switch
+
+The app's own exports are redacted by `ScrubbingExportersRegistrar`, and only by it: a collector-side filter is a second layer, not a replacement, since what the app sends has already left the process. The switch is one line in the app's `composer.json` (the `extra.spi` block in [Install](#install)), then `composer dump-autoload` (or any `composer install`/`update`). There is no env variable for it, because the SDK reads the registrars from composer's autoloader before the app boots. `php artisan telemetry:doctor` fails while the registrar is not active. Sentry events are scrubbed separately, by the two hooks in `config/sentry.php`.
+
+## Dropped exports
+
+While the breaker is open, exports are dropped. Each drop adds to a counter in a file next to the breaker's marker (`otel-export-down-<uid>-<collector hash>.drops` in the temp directory), shared by all processes of the container and reset when the temp directory is. What is counted are exports, i.e. one batch of spans, logs or metrics each, and the bytes of their uncompressed payload: the transport sees the encoded request, not the items in it.
+
+```php
+use Osddqd\LaravelTelemetry\Transport\ExportDrops;
+
+ExportDrops::totals();        // ['traces' => ['batches' => 12, 'bytes' => 48211], 'logs' => [...]]
+ExportDrops::breakerOpen();   // bool
+ExportDrops::prometheus();    // text exposition, for a /metrics route or a textfile collector
+```
+
+`prometheus()` emits the counters `otel_export_dropped_batches_total{signal}` and `otel_export_dropped_bytes_total{signal}` and the gauge `otel_export_breaker_open`. Without an argument the readers look at the collector from `OTEL_EXPORTER_OTLP_ENDPOINT` and the per-signal `OTEL_EXPORTER_OTLP_{TRACES,LOGS,METRICS}_ENDPOINT`; pass an endpoint URL to pick one. Run them in the same container as the exporting process, and as the same user (the marker is per user). `telemetry:doctor` shows the totals in its `breaker` row.
+
+The breaker also writes to the SDK's diagnostics log (stderr unless `OTEL_LOG_LEVEL` or a PSR-3 logger says otherwise): one `warning` when it opens, with the error that opened it, and one `info` when a probe closes it, with the totals so far. Both show at the SDK's default level (`info`); `OTEL_LOG_LEVEL=warning` keeps only the opening.
 
 ## Recommended environment
 
@@ -73,12 +95,21 @@ Settings of the SDK, auto-laravel and PHP that this package assumes but doesn't 
 | Setting | Value | Why |
 |---|---|---|
 | `OTEL_EXPORTER_OTLP_TIMEOUT` | short, e.g. `500` when the collector is close | With the breaker, a dead collector then costs one wait per cooldown, not one per request. |
-| `OTEL_TRACES_SAMPLER` | `always_on` on public-facing services | The default `parentbased_always_on` obeys a client's `traceparent`: one sent with sampled=0 hides the request from traces and span metrics. Sample in the collector instead. |
+| `OTEL_TRACES_SAMPLER` | `always_on` on public-facing services, or keep the default with `TELEMETRY_SAMPLE_UNSAMPLED_REMOTE_PARENTS=true` | The default `parentbased_always_on` obeys a client's `traceparent`: one sent with sampled=0 hides the request from traces and span metrics. Sample in the collector instead. The flag keeps the parent-based behaviour for local parents and for sampled remote ones. |
 | `OTEL_ATTRIBUTE_VALUE_LENGTH_LIMIT` | `4096` | Caps the long values (an SQL text, a serialized payload) that the SDK otherwise sends whole. |
 | `OTEL_BSP_SCHEDULE_DELAY`, `OTEL_BSP_MAX_EXPORT_BATCH_SIZE` | `60000`, `2048` | The batch processor exports inline, inside a request or a job, when a batch fills up or a span ends past the delay. What a request or a job recorded is sent when it ends anyway: by `FlushTelemetry` under Octane, at shutdown under FPM, by `Queue\FlushTelemetry` in a queue worker (0.1 had no flush between jobs, so worker containers kept the defaults there). |
 | `OTEL_PHP_LARAVEL_LOG_ATTRIBUTES_FLATTEN` | `true` | Without it auto-laravel's log watcher sends a log's whole context as one nested `context` attribute. The scrubbing reaches nested values too, so it doesn't depend on the flag, but flat keys are easier to query. 0.1.0 dropped that nested attribute on export; from 0.1.1 it is sent, scrubbed, with the SDK's dropped-attribute counts intact. |
-| `OTEL_RESOURCE_ATTRIBUTES` | `service.version=<release id>` | When the deploy has a release id to pass: traces and errors then name the release. |
+| `OTEL_RESOURCE_ATTRIBUTES` | standard SDK variable, read as is | Extra resource attributes (`deployment.environment.name=prod`). For the release use `OTEL_SERVICE_VERSION` above. |
 | php.ini `zend.exception_ignore_args` | `On` | Keeps argument values (passwords, tokens, models) out of every exception's trace. Check the runtime value with `php -i`: images differ. |
+
+## Upgrading from 0.2 to 0.3
+
+Require `"^0.3"` (`^0.2` does not reach it). Two things change on their own:
+
+- Requests to `/up`, `/health`, `/healthz`, `/ready` and `/metrics` are no longer traced (unless they fail). Set `TELEMETRY_IGNORED_ROUTES` to your own list, or `none`, to change that.
+- The breaker logs its state changes and counts its drops.
+
+Opt in: `OTEL_SERVICE_VERSION`, `TELEMETRY_SAMPLE_UNSAMPLED_REMOTE_PARENTS=true` on public services, and `ExportDrops` for the counters. Both new variables need `ScrubbingExportersRegistrar` to be listed.
 
 ## Upgrading from 0.1 to 0.2
 
