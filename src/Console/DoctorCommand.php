@@ -66,12 +66,6 @@ final class DoctorCommand extends Command
                 'the otlp exporters scrub',
                 "the otlp exporters are the SDK's: list the registrar in the app's extra.spi",
             ),
-            self::row(
-                'opentelemetry-auto-laravel',
-                InstalledVersions::isInstalled('open-telemetry/opentelemetry-auto-laravel'),
-                'installed',
-                'not installed: nothing instruments the app',
-            ),
             self::collector($endpoint),
             self::breaker($endpoint),
             self::row('zend.exception_ignore_args', (bool) filter_var(ini_get('zend.exception_ignore_args'), FILTER_VALIDATE_BOOL), 'On', 'Off: exception traces carry argument values', self::WARN),

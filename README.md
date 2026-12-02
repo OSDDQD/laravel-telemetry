@@ -11,7 +11,7 @@ and the SDK's autoloader. It doesn't instrument anything itself. It changes how 
 | `TelemetryServiceProvider` / `FlushTelemetry` | Under Octane, sends each request's spans and logs on `OperationReleased`, once the client is gone. It ends the spans a crashed request left open (status ERROR, `Span left open when the request was released`), so that request's trace is sent whole, and clears their scopes. Octane before 2.24 has no `OperationReleased`: there it does nothing. | Laravel package discovery (no-op without Octane) |
 | `Queue\FlushTelemetry` | In a queue worker (`queue:work`, Horizon), sends the spans and logs a job recorded on `Looping`, before the worker takes the next job, and on `WorkerStopping`. It leaves the worker's own command span open. | Laravel package discovery |
 | `Http\PropagateTraceContext` | Adds the trace context headers (`traceparent`) to `Http::` requests to the hosts in `TELEMETRY_PROPAGATE_HOSTS`, so the app's own services join the caller's trace. auto-laravel propagates into queue payloads and responses only. It covers Laravel's HTTP client, not Guzzle or curl used directly. auto-laravel doesn't make its client span current, so the downstream server span is a sibling of that client span. | `TELEMETRY_PROPAGATE_HOSTS`, wired by `TelemetryServiceProvider` (off while the SDK is disabled) |
-| `php artisan telemetry:doctor` | Checks the process it runs in and prints a table: the `opentelemetry` and `protobuf` extensions, `OTEL_PHP_AUTOLOAD_ENABLED`, the SDK not disabled, both registrars active, auto-laravel installed and the collector reachable (a TCP connect to the endpoint's host and port within the OTLP timeout). It exits 1 when one of these fails. It warns about an open breaker (with its age) and about the [recommended settings](#recommended-environment) that are missing. Run it in the app's container, the way the app runs: the CLI's php.ini can differ from the web's or the worker's, and some artisan containers run with the SDK disabled. | Laravel package discovery |
+| `php artisan telemetry:doctor` | Checks the process it runs in and prints a table: the `opentelemetry` and `protobuf` extensions, `OTEL_PHP_AUTOLOAD_ENABLED`, the SDK not disabled, both registrars active and the collector reachable (a TCP connect to the endpoint's host and port within the OTLP timeout). It exits 1 when one of these fails. It warns about an open breaker (with its age) and about the [recommended settings](#recommended-environment) that are missing. Run it in the app's container, the way the app runs: the CLI's php.ini can differ from the web's or the worker's, and some artisan containers run with the SDK disabled. | Laravel package discovery |
 | `Sentry\AttachTraceId` | Sentry `before_send`: tags the event with the current `trace_id` and `span_id`, writes the event id onto that span (`sentry.event_id`), and drops the request's query string and URL credentials. | `config/sentry.php` |
 | `Sentry\ScrubSentryEvent` | Does the same as `AttachTraceId`, plus drops the request's headers, cookies and body and the local variables of every stack frame, and scrubs exception and breadcrumb texts, message parameters, extra data and contexts. | `config/sentry.php` |
 
@@ -27,6 +27,8 @@ The package is not on Packagist:
     "osddqd/laravel-telemetry": "^0.2"
 }
 ```
+
+It brings the OpenTelemetry pieces it works with: `open-telemetry/sdk`, `open-telemetry/exporter-otlp` and `open-telemetry/opentelemetry-auto-laravel`. The app doesn't have to require them itself. The `opentelemetry` PHP extension, which auto-laravel's hooks run on, is not a composer package: install it in the image (`pecl install opentelemetry`), and `protobuf` with it for faster OTLP encoding.
 
 Opt in to the registrars. The SDK runs them from composer's autoloader, before Laravel boots, through the
 [`tbachert/spi`](https://github.com/Nevay/spi) plugin:
@@ -86,6 +88,7 @@ Require `"^0.2"`. Nothing has to be configured; these change on their own:
 - A path segment that holds a secret-named route parameter reads `<redacted>` in `url.path` and `url.full`, a Redis `EVAL` or `EVALSHA` keeps only its operation as `db.query.text`, and a `ZREM`, `SREM` or `LREM` its operation and key. Queries and dashboards that match those values see the new ones.
 - Sentry events carry a `span_id` tag next to `trace_id`, and the span gets the event id (`sentry.event_id`). `ScrubSentryEvent` also drops the local variables of stack frames and scrubs message parameters, extra data and contexts.
 - `php artisan telemetry:doctor` is new: run it in the app's container after the upgrade.
+- The package requires `open-telemetry/sdk`, `open-telemetry/exporter-otlp` and `open-telemetry/opentelemetry-auto-laravel` itself. The app's own requires of them can go, unless it pins their versions on purpose.
 
 Opt in where it fits: `TELEMETRY_SECRET_NAMES` for the app's own secret attribute names, `TELEMETRY_IGNORED_ROUTES` for health checks, `TELEMETRY_PROPAGATE_HOSTS` for the app's own services called through `Http::`.
 

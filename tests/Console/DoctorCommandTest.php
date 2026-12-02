@@ -47,7 +47,6 @@ it('fails and names what is missing while the SDK is off and no registrar is on'
                 'SDK enabled' => 'FAIL',
                 'FailFastTransportRegistrar' => 'FAIL',
                 'ScrubbingExportersRegistrar' => 'FAIL',
-                'opentelemetry-auto-laravel' => 'FAIL',
             ]);
     });
 });

@@ -5,11 +5,12 @@
     "license": "MIT",
     "keywords": ["laravel", "opentelemetry", "octane", "sentry", "observability"],
     "require": {
-        "php": "^8.3",
+        "php": "^8.5",
         "illuminate/contracts": "^12.0 || ^13.0",
         "illuminate/support": "^12.0 || ^13.0",
         "open-telemetry/api": "^1.11",
         "open-telemetry/exporter-otlp": "^1.6",
+        "open-telemetry/opentelemetry-auto-laravel": "^1.11",
         "open-telemetry/sdk": "^1.18"
     },
     "require-dev": {
@@ -25,7 +26,6 @@
     "suggest": {
         "ext-opentelemetry": "The hooks that open-telemetry/opentelemetry-auto-laravel instruments the app with",
         "ext-protobuf": "Native protobuf encoding for the OTLP exporters, much faster than the pure-PHP fallback",
-        "open-telemetry/opentelemetry-auto-laravel": "The instrumentation whose spans and logs this package exports",
         "laravel/octane": "FlushTelemetry sends each request's telemetry when Octane (2.24 or later) releases it",
         "sentry/sentry-laravel": "AttachTraceId and ScrubSentryEvent are its before_send hooks"
     },
