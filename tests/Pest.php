@@ -16,12 +16,19 @@ use OpenTelemetry\SDK\Registry;
 use OpenTelemetry\SDK\Trace\SpanExporter\InMemoryExporter as InMemorySpanExporter;
 use OpenTelemetry\SDK\Trace\SpanProcessor\BatchSpanProcessor;
 use OpenTelemetry\SDK\Trace\TracerProvider;
+use Osddqd\LaravelTelemetry\Queue\RememberDaemonTrace;
+use Osddqd\LaravelTelemetry\Support\DaemonTraces;
 use Osddqd\LaravelTelemetry\Tests\TestCase;
 
 pest()->extend(TestCase::class)->in(__DIR__);
 
 // The SDK's diagnostics go to stderr: the breaker's state changes must not fill the suite's output.
-pest()->beforeEach(fn () => Logging::setLogWriter(new NoopLogWriter))->in(__DIR__);
+// A daemon's trace learnt by one test must not drop the spans of the next.
+pest()->beforeEach(function () {
+    Logging::setLogWriter(new NoopLogWriter);
+    DaemonTraces::reset();
+    RememberDaemonTrace::reset();
+})->in(__DIR__);
 
 /**
  * Runs the callback with the SDK switched on and the global providers replaced by batching ones that

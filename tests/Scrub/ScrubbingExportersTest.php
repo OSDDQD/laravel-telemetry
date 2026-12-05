@@ -27,6 +27,7 @@ use OpenTelemetry\SDK\Trace\TracerProvider;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbedLogRecord;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingLogRecordExporter;
 use Osddqd\LaravelTelemetry\Scrub\ScrubbingSpanExporter;
+use Osddqd\LaravelTelemetry\Support\DaemonTraces;
 
 /**
  * A tracer whose spans go through the scrubbing exporter into memory.
@@ -439,3 +440,45 @@ it('keeps a service.version the resource already has, and adds nothing without O
     'the resource wins' => ['a1b2c3d', 'from-resource'],
     'no version set' => [null, null],
 ]);
+
+it('does not send what a daemon does between jobs, and sends its jobs', function () {
+    [$span, $memory] = scrubbedTracer();
+
+    $worker = $span('Command horizon:work')->startSpan();
+    $inWorker = $worker->storeInContext(Context::getRoot());
+    DaemonTraces::remember($worker->getContext()->getTraceId());
+
+    $span('GET', SpanKind::KIND_CLIENT)->setParent($inWorker)->startSpan()->end();
+    $span('sql SELECT', SpanKind::KIND_CLIENT)->setParent($inWorker)->startSpan()->end();
+    $span('create queues:default', SpanKind::KIND_PRODUCER)->setParent($inWorker)->startSpan()->end();
+
+    // A job continues the trace of whoever dispatched it.
+    $job = $span('process default', SpanKind::KIND_CONSUMER)->setParent(Context::getRoot())->startSpan();
+    $span('GET', SpanKind::KIND_CLIENT)->setParent($job->storeInContext(Context::getRoot()))->startSpan()->end();
+    $job->end();
+
+    expect(spanNames($memory))->toBe(['create queues:default', 'GET', 'process default']);
+});
+
+it('sends the client spans of a daemon it has not seen loop', function () {
+    [$span, $memory] = scrubbedTracer();
+
+    $worker = $span('Command horizon:work')->startSpan();
+    $span('sql SELECT', SpanKind::KIND_CLIENT)->setParent($worker->storeInContext(Context::getRoot()))->startSpan()->end();
+
+    expect(spanNames($memory))->toBe(['sql SELECT']);
+});
+
+it('does not send a Redis command with no parent, and sends other parentless client spans', function () {
+    [$span, $memory] = scrubbedTracer();
+
+    $span('GET', SpanKind::KIND_CLIENT)->setAttribute('db.system.name', 'redis')->startSpan()->end();
+    $span('sql SELECT', SpanKind::KIND_CLIENT)->setAttribute('db.system.name', 'mariadb')->startSpan()->end();
+
+    $request = $span('GET /api/bets', SpanKind::KIND_SERVER)->startSpan();
+    $span('HGET', SpanKind::KIND_CLIENT)->setAttribute('db.system.name', 'redis')
+        ->setParent($request->storeInContext(Context::getRoot()))->startSpan()->end();
+    $request->end();
+
+    expect(spanNames($memory))->toBe(['sql SELECT', 'HGET', 'GET /api/bets']);
+});

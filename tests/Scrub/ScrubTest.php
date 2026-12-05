@@ -263,3 +263,22 @@ it('keeps the text of other Redis commands and of a script on another database',
     'a Redis read' => [['db.system.name' => 'redis', 'db.operation.name' => 'GET', 'db.query.text' => 'GET cache:orders']],
     'not Redis' => [['db.system.name' => 'mysql', 'db.operation.name' => 'EVAL', 'db.query.text' => 'EVAL x']],
 ]);
+
+it('keeps the operation and the shape of the first key of a Redis command, not its ids or values', function (string $text, string $expected) {
+    expect(Scrub::attributes([
+        'db.system.name' => 'redis',
+        'db.operation.name' => explode(' ', $text)[0],
+        'db.query.text' => $text,
+    ])['db.query.text'])->toBe($expected);
+})->with([
+    'a key with ids' => ['HGET avocado-database-games:bank:balances 42', 'HGET avocado-database-games:bank:balances'],
+    'an id inside a part' => ['GET avocado-cache-user_42:balance', 'GET avocado-cache-user_?:balance'],
+    'a uuid' => ['GET session:550e8400-e29b-41d4-a716-446655440000', 'GET session:?-?-?-?-?'],
+    'a hash of letters only' => ['GET tag:deadbeefcafe:entries', 'GET tag:?:entries'],
+    'an e-mail' => ['INCR login|john@example.com', 'INCR login|?.com'],
+    'an ip' => ['INCR throttle:10.0.0.1', 'INCR throttle:?.?.?.?'],
+    'a long part' => ['GET cache:averyveryverylongnamethatgoesonandon', 'GET cache:?'],
+    'several keys' => ['MGET cache:a cache:b', 'MGET cache:a'],
+    'no arguments' => ['PING', 'PING'],
+    'a pipeline' => ['PIPELINE Callable', 'PIPELINE Callable'],
+]);

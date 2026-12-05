@@ -60,10 +60,9 @@ final class Scrub
     private const array REDIS_SCRIPTS = ['EVAL', 'EVALSHA'];
 
     /**
-     * Redis commands whose arguments after the key are stored values, which auto-laravel writes out in
-     * full: the queue deletes a finished job with `ZREM <queue>:reserved <the job's whole payload>`.
+     * A part of a Redis key between separators (`:`, `|`, `/`, `.`, `,`, `=`, `-`, `_`).
      */
-    private const array REDIS_VALUE_COMMANDS = ['ZREM', 'SREM', 'LREM'];
+    private const string REDIS_KEY_PART = '~[^:|/.,=\-_\s]+~';
 
     private const int SECRET_NAMES_REMEMBERED = 2048;
 
@@ -198,9 +197,10 @@ final class Scrub
     }
 
     /**
-     * auto-laravel writes every argument of some Redis commands into the query text. A script's arguments
-     * are whatever it works on: the queue's scripts carry each job's whole payload, so only the operation
-     * stays. A command that removes a value keeps its operation and key.
+     * auto-laravel writes arguments of Redis commands into the query text: every one for a script (the
+     * queue's scripts carry each job's whole payload), a stored value for some (`ZREM <queue>:reserved
+     * <the job's payload>`). A script keeps only its operation; any other command its operation and the
+     * shape of its first key ({@see redisKeyShape()}), which is also what the collector groups by.
      *
      * @param  array<string, mixed>  $clean
      */
@@ -208,9 +208,35 @@ final class Scrub
     {
         if (in_array(strtoupper($operation), self::REDIS_SCRIPTS, true)) {
             $clean['db.query.text'] = $operation;
-        } elseif (in_array(strtoupper($operation), self::REDIS_VALUE_COMMANDS, true) && is_string($clean['db.query.text'])) {
-            $clean['db.query.text'] = implode(' ', array_slice(explode(' ', $clean['db.query.text'], 3), 0, 2));
+
+            return;
         }
+
+        if (! is_string($clean['db.query.text'])) {
+            return;
+        }
+
+        $parts = explode(' ', $clean['db.query.text'], 3);
+        $clean['db.query.text'] = isset($parts[1]) && $parts[1] !== ''
+            ? $parts[0].' '.self::redisKeyShape($parts[1])
+            : $parts[0];
+    }
+
+    /**
+     * A Redis key with its variable parts as `?`: a part with a digit or an `@` (ids, timestamps, IPs,
+     * UUIDs, e-mails), a hex run of 8 or more (hashes) and anything over 24 characters. A key can name a
+     * session, a user or a request, as a cache key can, and its ids would make a new series per value.
+     * `cache:user_42:balance` reads `cache:user_?:balance`.
+     */
+    public static function redisKeyShape(string $key): string
+    {
+        return (string) preg_replace_callback(
+            self::REDIS_KEY_PART,
+            static fn (array $part): string => preg_match('/[0-9@]/', $part[0]) === 1
+                || strlen($part[0]) > 24
+                || preg_match('/^[0-9a-f]{8,}$/i', $part[0]) === 1 ? '?' : $part[0],
+            $key,
+        );
     }
 
     /**
